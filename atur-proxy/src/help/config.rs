@@ -43,17 +43,56 @@ impl Default for HttpProxyConf {
     }
 }
 
-/// Host-level ACL evaluated before any upstream connect.
+/// Host-level ACL and egress options evaluated before any upstream connect.
 ///
 /// - `deny_hosts` always wins.
 /// - If `allow_hosts` is non-empty, only listed hosts are permitted.
 /// - Empty allow + empty deny = allow all (default forwarder behavior).
+/// - `outbound_interface`: empty = system default route; else bind outbound to that iface
+///   (resolved once at config load, not per request).
+/// - `upstream_proxy`: optional parent HTTP/SOCKS5 hop (client → us → parent → dest).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ProxyPolicyConf {
     #[serde(default)]
     pub allow_hosts: Vec<String>,
     #[serde(default)]
     pub deny_hosts: Vec<String>,
+    /// Network interface name for outbound traffic (e.g. `eth1`). Empty = default.
+    #[serde(default)]
+    pub outbound_interface: String,
+    #[serde(default)]
+    pub upstream_proxy: Option<UpstreamProxyConf>,
+}
+
+impl ProxyPolicyConf {
+    /// True when host allow/deny lists are non-empty (per-request ACL required).
+    #[inline]
+    pub fn has_host_rules(&self) -> bool {
+        !self.allow_hosts.is_empty() || !self.deny_hosts.is_empty()
+    }
+}
+
+/// Parent proxy used to forward (bypass) traffic after it hits atur.
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpstreamProxyConf {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kind: UpstreamProxyKind,
+    /// `host:port` of the parent proxy.
+    pub addr: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpstreamProxyKind {
+    #[default]
+    Http,
+    Socks5,
 }
 
 /// Default worker count when `http_proxy.workers` is omitted from TOML.
@@ -115,9 +154,16 @@ impl AturConf {
 
     /// Load config into an [`ArcSwap`] and spawn a background task that reloads
     /// when the file's mtime changes.
-    pub async fn load_hot_reload(path: impl AsRef<Path>) -> Result<Arc<ArcSwap<Self>>, AturError> {
+    ///
+    /// `on_reload` is invoked after each successful parse (including the initial
+    /// load) so callers can rebuild derived state such as [`crate::net::egress::EgressPlan`].
+    pub async fn load_hot_reload(
+        path: impl AsRef<Path>,
+        mut on_reload: impl FnMut(&AturConf) + Send + 'static,
+    ) -> Result<Arc<ArcSwap<Self>>, AturError> {
         let path = path.as_ref().to_path_buf();
         let conf = Self::load_from_path(&path).await?;
+        on_reload(&conf);
         let swap = Arc::new(ArcSwap::from_pointee(conf));
 
         let swap_bg = Arc::clone(&swap);
@@ -136,6 +182,7 @@ impl AturConf {
 
                 match AturConf::load_from_path(&path).await {
                     Ok(conf) => {
+                        on_reload(&conf);
                         swap_bg.store(Arc::new(conf));
                         info!(path = %path.display(), "config reloaded");
                     }
@@ -216,6 +263,31 @@ mod tests {
         .unwrap();
         assert_eq!(conf.http_proxy.policy.allow_hosts, vec!["ok.test"]);
         assert_eq!(conf.http_proxy.policy.deny_hosts, vec!["evil.test"]);
+    }
+
+    #[test]
+    fn deserializes_egress_policy() {
+        let conf: AturConf = toml::from_str(
+            r#"
+            [http_proxy]
+            listen = "127.0.0.1:8080"
+            [http_proxy.policy]
+            outbound_interface = "eth1"
+            [http_proxy.policy.upstream_proxy]
+            enabled = true
+            kind = "socks5"
+            addr = "127.0.0.1:9050"
+
+            [socks_proxy]
+            listen = "127.0.0.1:1080"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(conf.http_proxy.policy.outbound_interface, "eth1");
+        let up = conf.http_proxy.policy.upstream_proxy.unwrap();
+        assert!(up.enabled);
+        assert!(matches!(up.kind, UpstreamProxyKind::Socks5));
+        assert_eq!(up.addr, "127.0.0.1:9050");
     }
 
     #[test]

@@ -6,12 +6,21 @@ workers = 1
 # Tip: generate with `./scripts/pick-idle-cores.sh 1`
 # cores = [0]
 
-# Per-request host ACL (deny wins; non-empty allow_hosts is an allow-list).
+# Per-request host ACL + egress (deny wins; non-empty allow_hosts is an allow-list).
 [http_proxy.policy]
 allow_hosts = []
 deny_hosts = []
 # deny_hosts = ["evil.example"]
 # allow_hosts = ["api.example"]
+
+# Outbound NIC (empty = system default). Resolved once at config load — not per request.
+# outbound_interface = "eth1"
+
+# Forward (bypass) through another proxy: client → atur → parent → destination.
+# [http_proxy.policy.upstream_proxy]
+# enabled = true
+# kind = "http"      # or "socks5"
+# addr = "127.0.0.1:8888"
 
 [socks_proxy]
 listen = "0.0.0.0:1080"

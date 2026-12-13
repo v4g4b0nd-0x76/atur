@@ -3,6 +3,9 @@
 //! Usage:
 //!   cargo run -p atur-proxy --release --example bench_http_proxy -- 64 8 1
 //!     args: [CONCURRENCY] [DURATION_SECS] [WORKERS]
+//!
+//! Set `ACL=1` to force the host-ACL policy path (deny list present but unused).
+//! Default / `ACL=0` uses the no-rules fast path.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use atur_proxy::help::config::AturConf;
+use atur_proxy::net::egress::EgressPlan;
 use atur_proxy::net::listen::start_http_proxy;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -31,6 +35,9 @@ async fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(1)
         .max(1);
+    let force_acl = std::env::var("ACL")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
 
     let _ = atur_proxy::help::logger::init("error", true);
 
@@ -47,8 +54,15 @@ async fn main() {
     let mut atur = AturConf::default();
     atur.http_proxy.listen = format!("127.0.0.1:{proxy_port}");
     atur.http_proxy.workers = worker_count;
+    if force_acl {
+        // Non-matching deny entry: enables ACL path without rejecting bench traffic.
+        atur.http_proxy.policy.deny_hosts = vec!["__bench_acl_force__".into()];
+    }
+    let plan = EgressPlan::from_policy(&atur.http_proxy.policy).expect("egress");
     let conf = Arc::new(ArcSwap::from_pointee(atur));
-    let workers = start_http_proxy(Arc::clone(&conf), cancel.clone()).expect("start proxy");
+    let egress = Arc::new(ArcSwap::from_pointee(plan));
+    let workers =
+        start_http_proxy(Arc::clone(&conf), Arc::clone(&egress), cancel.clone()).expect("start proxy");
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let proxy_addr: SocketAddr = format!("127.0.0.1:{proxy_port}").parse().unwrap();
@@ -66,8 +80,9 @@ async fn main() {
         }));
     }
 
+    let mode = if force_acl { "acl_path" } else { "fast_path" };
     println!(
-        "bench: proxy={proxy_addr} origin={origin_addr} concurrency={concurrency} duration={duration_secs}s workers={worker_count} keepalive=1"
+        "bench: proxy={proxy_addr} origin={origin_addr} concurrency={concurrency} duration={duration_secs}s workers={worker_count} mode={mode} keepalive=1"
     );
     let started = Instant::now();
     tokio::time::sleep(Duration::from_secs(duration_secs)).await;
@@ -87,6 +102,8 @@ async fn main() {
     let rps = ok_n as f64 / elapsed;
 
     println!("--- results ---");
+    println!("mode:           {mode}");
+    println!("acl_active:     {}", force_acl);
     println!("ok_requests:    {ok_n}");
     println!("err_requests:   {err_n}");
     println!("elapsed_sec:    {elapsed:.3}");

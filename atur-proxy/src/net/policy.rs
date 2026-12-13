@@ -295,11 +295,22 @@ mod tests {
     }
 
     #[test]
+    fn empty_policy_has_no_host_rules() {
+        assert!(!ProxyPolicyConf::default().has_host_rules());
+        let with_deny = ProxyPolicyConf {
+            deny_hosts: vec!["x".into()],
+            ..Default::default()
+        };
+        assert!(with_deny.has_host_rules());
+    }
+
+    #[test]
     fn deny_hosts_blocks() {
         let ctx = ctx_for("evil.test");
         let policy = ProxyPolicyConf {
             allow_hosts: vec![],
             deny_hosts: vec!["evil.test".into()],
+            ..Default::default()
         };
         assert!(matches!(
             Policy::evaluate_with_policy(&ctx, &policy),
@@ -313,6 +324,7 @@ mod tests {
         let policy = ProxyPolicyConf {
             allow_hosts: vec!["ok.test".into()],
             deny_hosts: vec![],
+            ..Default::default()
         };
         assert!(matches!(
             Policy::evaluate_with_policy(&ctx, &policy),
@@ -332,6 +344,7 @@ mod tests {
         let policy = ProxyPolicyConf {
             allow_hosts: vec!["both.test".into()],
             deny_hosts: vec!["both.test".into()],
+            ..Default::default()
         };
         assert!(matches!(
             Policy::evaluate_with_policy(&ctx, &policy),

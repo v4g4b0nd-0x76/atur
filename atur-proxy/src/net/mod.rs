@@ -1,10 +1,12 @@
 pub mod cpu_load;
+pub mod egress;
 pub mod listen;
 pub mod policy;
 pub mod proxy;
 pub mod runtime;
 
 pub use cpu_load::{parse_proc_stat_cpus, pick_least_busy_cores, rank_cores_by_idle, CpuCounters};
+pub use egress::{EgressPlan, ParentProxy};
 pub use listen::{bind_http_listener, start_http_proxy, HttpProxyWorkers};
 pub use policy::{Action, BodyMode, Policy, RequestContext, Span, UpstreamTarget};
 pub use proxy::{

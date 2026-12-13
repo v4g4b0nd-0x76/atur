@@ -71,6 +71,10 @@ path = "examples/bench_http_proxy.rs"
 name = "bench_alloc_profile"
 path = "examples/bench_alloc_profile.rs"
 
+[[example]]
+name = "bench_tokio_sched"
+path = "examples/bench_tokio_sched.rs"
+
 [features]
 rand_core = []
 

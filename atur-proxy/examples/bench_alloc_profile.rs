@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use atur_proxy::help::config::AturConf;
+use atur_proxy::net::egress::EgressPlan;
 use atur_proxy::net::listen::start_http_proxy;
 use atur_proxy::net::proxy::{handle_proxy_stream, try_parse_http_request};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -86,7 +87,8 @@ async fn main() {
     atur.http_proxy.listen = format!("127.0.0.1:{proxy_port}");
     atur.http_proxy.workers = 1;
     let conf = Arc::new(ArcSwap::from_pointee(atur));
-    let workers = start_http_proxy(Arc::clone(&conf), cancel.clone()).unwrap();
+    let egress = Arc::new(ArcSwap::from_pointee(EgressPlan::default()));
+    let workers = start_http_proxy(Arc::clone(&conf), egress, cancel.clone()).unwrap();
     tokio::time::sleep(Duration::from_millis(80)).await;
     let proxy_addr: SocketAddr = format!("127.0.0.1:{proxy_port}").parse().unwrap();
 

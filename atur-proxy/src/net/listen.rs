@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use crate::help::config::{resolve_worker_count, AturConf};
+use crate::net::egress::EgressPlan;
 use crate::net::proxy::{handle_proxy_stream_pooled, UpstreamPool};
 use crate::net::runtime::{core_for_worker, spawn_pinned_current_thread};
 use crate::AturError;
@@ -87,9 +88,10 @@ pub fn bind_http_listener(addr: SocketAddr) -> Result<Socket, AturError> {
 /// Start pinned workers from a live config handle.
 ///
 /// Listen address and worker count are taken from the current snapshot at start.
-/// Per-request policy reads `conf` via [`ArcSwap`] on every request.
+/// Per-request policy reads `conf` via [`ArcSwap`]; egress uses the pre-resolved plan.
 pub fn start_http_proxy(
     conf: Arc<ArcSwap<AturConf>>,
+    egress: Arc<ArcSwap<EgressPlan>>,
     cancel: CancellationToken,
 ) -> Result<HttpProxyWorkers, AturError> {
     let snap = conf.load();
@@ -109,10 +111,11 @@ pub fn start_http_proxy(
         // One cancel token per worker (accept loop only — not passed into connections).
         let cancel = cancel.child_token();
         let conf = Arc::clone(&conf);
+        let egress = Arc::clone(&egress);
         let name = format!("http-worker-{idx}");
 
         let handle = spawn_pinned_current_thread(name, core_id, move || {
-            worker_main(idx, core_id, addr, cancel, conf)
+            worker_main(idx, core_id, addr, cancel, conf, egress)
         })?;
 
         joins.push(handle);
@@ -128,6 +131,7 @@ async fn worker_main(
     addr: SocketAddr,
     cancel: CancellationToken,
     conf: Arc<ArcSwap<AturConf>>,
+    egress: Arc<ArcSwap<EgressPlan>>,
 ) {
     let listener = match bind_http_listener(addr) {
         Ok(s) => s,
@@ -191,8 +195,9 @@ async fn worker_main(
                     Ok(conn_fd) => {
                         let pool = pool.clone();
                         let conf = Arc::clone(&conf);
+                        let egress = Arc::clone(&egress);
                         tokio::spawn(async move {
-                            if let Err(e) = handle_connection(conn_fd, pool, conf).await {
+                            if let Err(e) = handle_connection(conn_fd, pool, conf, egress).await {
                                 warn!(error = %e, "connection handler error");
                             }
                         });
@@ -281,6 +286,7 @@ async fn handle_connection(
     fd: RawFd,
     pool: UpstreamPool,
     conf: Arc<ArcSwap<AturConf>>,
+    egress: Arc<ArcSwap<EgressPlan>>,
 ) -> Result<(), AturError> {
     // SAFETY: fd was just accepted from io_uring and is exclusively owned here.
     let std_stream = unsafe { std::net::TcpStream::from_raw_fd(fd) };
@@ -292,7 +298,7 @@ async fn handle_connection(
         .map_err(|e| AturError::io(format!("tokio TcpStream::from_std failed: {e}")))?;
     let _ = stream.set_nodelay(true);
 
-    handle_proxy_stream_pooled(stream, pool, conf).await
+    handle_proxy_stream_pooled(stream, pool, conf, egress).await
 }
 
 fn create_eventfd() -> Result<OwnedFd, AturError> {
@@ -333,6 +339,10 @@ mod tests {
         Arc::new(ArcSwap::from_pointee(conf))
     }
 
+    fn empty_egress() -> Arc<ArcSwap<EgressPlan>> {
+        Arc::new(ArcSwap::from_pointee(EgressPlan::default()))
+    }
+
     #[test]
     fn bind_http_listener_on_ephemeral_port() {
         let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
@@ -345,7 +355,7 @@ mod tests {
     #[test]
     fn start_http_proxy_rejects_bad_listen() {
         let conf = test_conf("not-an-addr", 1);
-        let result = start_http_proxy(conf, CancellationToken::new());
+        let result = start_http_proxy(conf, empty_egress(), CancellationToken::new());
         let Err(err) = result else {
             panic!("expected invalid listen to fail");
         };
@@ -360,7 +370,7 @@ mod tests {
 
         let conf = test_conf(format!("127.0.0.1:{port}"), 1);
         let cancel = CancellationToken::new();
-        let workers = start_http_proxy(conf, cancel.clone()).expect("start");
+        let workers = start_http_proxy(conf, empty_egress(), cancel.clone()).expect("start");
         std::thread::sleep(Duration::from_millis(80));
         cancel.cancel();
         workers.join();

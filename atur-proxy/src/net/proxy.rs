@@ -3,7 +3,7 @@
 //! Pipeline: read head → owned [`RequestContext`] → [`Policy::evaluate`] → execute [`Action`].
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
@@ -12,6 +12,7 @@ use tokio::net::TcpStream;
 use tracing::{debug, warn};
 
 use crate::help::config::AturConf;
+use crate::net::egress::{self, EgressPlan};
 use crate::net::policy::{Action, BodyMode, Policy, RequestContext, UpstreamTarget};
 use crate::AturError;
 
@@ -42,14 +43,12 @@ impl UpstreamPool {
         }
     }
 
-    fn take(&self, host: &str, port: u16) -> Option<TcpStream> {
-        let key = pool_key(host, port);
+    fn take_key(&self, key: &str) -> Option<TcpStream> {
         let mut g = self.inner.lock().ok()?;
-        g.idle.get_mut(&key).and_then(|v| v.pop())
+        g.idle.get_mut(key).and_then(|v| v.pop())
     }
 
-    fn put(&self, host: &str, port: u16, stream: TcpStream) {
-        let key = pool_key(host, port);
+    fn put_key(&self, key: String, stream: TcpStream) {
         let Ok(mut g) = self.inner.lock() else {
             return;
         };
@@ -59,15 +58,6 @@ impl UpstreamPool {
             bucket.push(stream);
         }
     }
-}
-
-fn pool_key(host: &str, port: u16) -> String {
-    use std::fmt::Write as _;
-    let mut s = String::with_capacity(host.len() + 6);
-    s.push_str(host);
-    s.push(':');
-    let _ = write!(s, "{port}");
-    s
 }
 
 /// Parsed request-line + headers as views into the caller's buffer.
@@ -316,15 +306,36 @@ pub fn origin_form_target(target: &str) -> &str {
     target
 }
 
+fn absolute_form_target(ctx: &RequestContext) -> String {
+    let t = ctx.target();
+    if t.starts_with("http://") || t.starts_with("https://") {
+        return t.to_owned();
+    }
+    let path = if t.starts_with('/') { t } else { "/" };
+    if ctx.port == 80 {
+        format!("http://{}{path}", ctx.host())
+    } else {
+        format!("http://{}:{}{path}", ctx.host(), ctx.port)
+    }
+}
+
 pub async fn handle_proxy_stream(client: TcpStream) -> Result<(), AturError> {
     let conf = Arc::new(ArcSwap::from_pointee(AturConf::default()));
-    handle_proxy_stream_pooled(client, UpstreamPool::new(DEFAULT_POOL_PER_HOST), conf).await
+    let egress = Arc::new(ArcSwap::from_pointee(EgressPlan::default()));
+    handle_proxy_stream_pooled(
+        client,
+        UpstreamPool::new(DEFAULT_POOL_PER_HOST),
+        conf,
+        egress,
+    )
+    .await
 }
 
 pub async fn handle_proxy_stream_pooled(
     mut client: TcpStream,
     pool: UpstreamPool,
     conf: Arc<ArcSwap<AturConf>>,
+    egress: Arc<ArcSwap<EgressPlan>>,
 ) -> Result<(), AturError> {
     let _ = client.set_nodelay(true);
     let client_addr = client
@@ -347,9 +358,24 @@ pub async fn handle_proxy_stream_pooled(
             "HTTP proxy request"
         );
 
-        // Every request must pass policy before any upstream I/O.
-        let action = Policy::evaluate(&ctx, &conf);
-        match execute_action(&mut client, &pool, ctx, action).await? {
+        let plan = egress.load_full();
+        // Fast path: no host ACL configured → skip policy ArcSwap + Action match.
+        // Egress (iface / parent proxy) still applies via `plan`.
+        let disposition = if plan.acl_active {
+            let action = Policy::evaluate(&ctx, &conf);
+            execute_action(&mut client, &pool, &plan, ctx, action).await?
+        } else {
+            execute_upstream(
+                &mut client,
+                &pool,
+                &plan,
+                &ctx,
+                UpstreamTarget::Context,
+                BodyMode::Stream,
+            )
+            .await?
+        };
+        match disposition {
             ClientDisposition::Continue => {}
             ClientDisposition::Close => return Ok(()),
         }
@@ -366,6 +392,7 @@ enum ClientDisposition {
 async fn execute_action(
     client: &mut TcpStream,
     pool: &UpstreamPool,
+    plan: &EgressPlan,
     ctx: RequestContext,
     action: Action,
 ) -> Result<ClientDisposition, AturError> {
@@ -403,61 +430,64 @@ async fn execute_action(
             })
         }
         Action::Allow { upstream, body } => {
-            execute_upstream(client, pool, &ctx, upstream, body).await
+            execute_upstream(client, pool, plan, &ctx, upstream, body).await
         }
         Action::Modify {
             ctx: modified,
             upstream,
             body,
-        } => execute_upstream(client, pool, &modified, upstream, body).await,
+        } => execute_upstream(client, pool, plan, &modified, upstream, body).await,
     }
 }
 
 async fn execute_upstream(
     client: &mut TcpStream,
     pool: &UpstreamPool,
+    plan: &EgressPlan,
     ctx: &RequestContext,
     upstream_target: UpstreamTarget,
     body_mode: BodyMode,
 ) -> Result<ClientDisposition, AturError> {
     let _ = body_mode; // Buffer mode deferred — always stream today.
-    match upstream_target {
-        UpstreamTarget::Direct(addr) => {
-            let ip = addr.ip().to_string();
-            return forward_http(client, pool, ctx, &ip, addr.port()).await;
-        }
-        UpstreamTarget::Context => {}
-    }
 
-    let host = ctx.host();
-    let port = ctx.port;
+    let (host, port) = match upstream_target {
+        UpstreamTarget::Direct(addr) => (addr.ip().to_string(), addr.port()),
+        UpstreamTarget::Context => (ctx.host().to_owned(), ctx.port),
+    };
 
     if ctx.is_connect() {
         // Policy already allowed — open tunnel; never send 200 on deny path.
-        let upstream = connect_upstream(host, port).await?;
-        proxy_connect(client, upstream, host).await?;
+        let upstream =
+            egress::open_to_destination(plan, &host, port, /*for_connect_tunnel=*/ true).await?;
+        proxy_connect(client, upstream, &host).await?;
         return Ok(ClientDisposition::Close);
     }
 
-    forward_http(client, pool, ctx, host, port).await
+    forward_http(client, pool, plan, ctx, &host, port).await
 }
 
 async fn forward_http(
     client: &mut TcpStream,
     pool: &UpstreamPool,
+    plan: &EgressPlan,
     ctx: &RequestContext,
     host: &str,
     port: u16,
 ) -> Result<ClientDisposition, AturError> {
-    let mut upstream = match pool.take(host, port) {
+    let key = egress::pool_key_for(plan, host, port);
+    let via_parent = egress::via_http_parent(plan);
+    let mut upstream = match pool.take_key(&key) {
         Some(s) => s,
-        None => connect_upstream(host, port).await?,
+        None => {
+            egress::open_to_destination(plan, host, port, /*for_connect_tunnel=*/ false).await?
+        }
     };
 
-    let forwarded = rewrite_request_head(ctx)?;
+    let forwarded = rewrite_request_head(ctx, via_parent)?;
     if let Err(e) = upstream.write_all(&forwarded).await {
         debug!(error = %e, host, "pooled upstream write failed; reconnecting");
-        upstream = connect_upstream(host, port).await?;
+        upstream =
+            egress::open_to_destination(plan, host, port, /*for_connect_tunnel=*/ false).await?;
         upstream
             .write_all(&forwarded)
             .await
@@ -475,7 +505,7 @@ async fn forward_http(
     };
 
     if upstream_ka {
-        pool.put(host, port, upstream);
+        pool.put_key(key, upstream);
     }
 
     Ok(if ctx.keepalive() {
@@ -545,47 +575,6 @@ async fn read_http_head(client: &mut TcpStream) -> Result<Option<Vec<u8>>, AturE
         }
         buf.truncate(len + n);
     }
-}
-
-async fn connect_upstream(domain: &str, port: u16) -> Result<TcpStream, AturError> {
-    let stream = if let Ok(ip) = domain.parse::<IpAddr>() {
-        let addr = SocketAddr::new(ip, port);
-        TcpStream::connect(addr)
-            .await
-            .map_err(|e| AturError::io(format!("connect to {addr} failed: {e}")))?
-    } else {
-        let mut addrs = (domain, port).to_socket_addrs().map_err(|e| {
-            AturError::io_with_hint(
-                format!("DNS/resolve failed for `{domain}:{port}`: {e}"),
-                "check the hostname and network DNS settings",
-            )
-        })?;
-
-        let mut last_err = None;
-        let mut connected = None;
-        for addr in &mut addrs {
-            match TcpStream::connect(addr).await {
-                Ok(s) => {
-                    connected = Some(s);
-                    break;
-                }
-                Err(e) => last_err = Some(e),
-            }
-        }
-        match connected {
-            Some(s) => s,
-            None => {
-                return Err(AturError::io(format!(
-                    "connect to `{domain}:{port}` failed: {}",
-                    last_err
-                        .map(|e| e.to_string())
-                        .unwrap_or_else(|| "no addresses".into())
-                )));
-            }
-        }
-    };
-    let _ = stream.set_nodelay(true);
-    Ok(stream)
 }
 
 async fn proxy_connect(
@@ -744,17 +733,22 @@ fn parse_response_framing(head: &[u8]) -> Result<(Option<u64>, bool), AturError>
     Ok((content_length, http_keepalive(version, connection)))
 }
 
-fn rewrite_request_head(ctx: &RequestContext) -> Result<Vec<u8>, AturError> {
+fn rewrite_request_head(ctx: &RequestContext, via_http_parent: bool) -> Result<Vec<u8>, AturError> {
     let end = ctx.header_end_usize();
     if end > ctx.head.len() {
         return Err(AturError::io("header_end past buffer"));
     }
 
-    let origin = origin_form_target(ctx.target());
+    // Direct/SOCKS: origin-form. HTTP parent: absolute-form for the next hop.
+    let target = if via_http_parent {
+        absolute_form_target(ctx)
+    } else {
+        origin_form_target(ctx.target()).to_owned()
+    };
     let mut out = Vec::with_capacity(ctx.head.len() + 24);
     out.extend_from_slice(ctx.method().as_bytes());
     out.push(b' ');
-    out.extend_from_slice(origin.as_bytes());
+    out.extend_from_slice(target.as_bytes());
     out.push(b' ');
     out.extend_from_slice(ctx.version().as_bytes());
     out.extend_from_slice(b"\r\n");
@@ -822,7 +816,7 @@ mod tests {
             "127.0.0.1:1".parse().unwrap(),
         )
         .unwrap();
-        let out = rewrite_request_head(&ctx).unwrap();
+        let out = rewrite_request_head(&ctx, false).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.starts_with("GET /a HTTP/1.1\r\n"));
         assert!(s.contains("Connection: keep-alive"));
@@ -841,26 +835,42 @@ mod tests {
         .unwrap();
         assert_eq!(ctx.content_length(), Some(5));
         assert!(ctx.head.len() > ctx.header_end_usize());
-        let out = rewrite_request_head(&ctx).unwrap();
+        let out = rewrite_request_head(&ctx, false).unwrap();
         assert!(out.ends_with(b"hello"), "buffered body must be in rewritten request");
         let already = (ctx.head.len() - ctx.header_end_usize()) as u64;
         assert_eq!(already, 5);
     }
 
     #[test]
+    fn rewrite_absolute_form_for_http_parent() {
+        let raw = b"GET http://example.com/a HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        let ctx = RequestContext::from_head(
+            raw.to_vec(),
+            "127.0.0.1:1".parse().unwrap(),
+        )
+        .unwrap();
+        let out = rewrite_request_head(&ctx, true).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.starts_with("GET http://example.com/a HTTP/1.1\r\n"));
+    }
+
+    #[test]
     fn pool_take_put_roundtrip() {
         let pool = UpstreamPool::new(2);
-        assert!(pool.take("127.0.0.1", 9).is_none());
+        assert!(pool.take_key("127.0.0.1:9").is_none());
     }
 
     #[tokio::test]
-    async fn connect_upstream_ip_literal() {
+    async fn open_destination_ip_literal() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let _ = listener.accept().await;
         });
-        let stream = connect_upstream("127.0.0.1", port).await.unwrap();
+        let plan = EgressPlan::default();
+        let stream = egress::open_to_destination(&plan, "127.0.0.1", port, false)
+            .await
+            .unwrap();
         assert!(stream.peer_addr().is_ok());
     }
 }
