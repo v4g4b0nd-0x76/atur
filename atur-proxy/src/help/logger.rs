@@ -60,3 +60,14 @@ pub fn init(level: &str, to_stdout: bool) -> WorkerGuard {
 
     guard
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_path_is_under_logs_dir() {
+        let path = log_path();
+        assert_eq!(path, PathBuf::from("logs/atur-proxy.log"));
+    }
+}

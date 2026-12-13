@@ -12,7 +12,74 @@ const DEFAULT_CONFIG_PATH: &str = "atur.toml";
 const RELOAD_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct AturConf {}
+pub struct AturConf {
+    pub http_proxy: HttpProxyConf,
+    pub socks_proxy: SocksProxyConf,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HttpProxyConf {
+    /// Bind address, e.g. `0.0.0.0:8080`
+    pub listen: String,
+    /// Number of pinned worker threads (each with its own current-thread runtime).
+    #[serde(default = "default_http_workers")]
+    pub workers: usize,
+    /// Optional CPU core IDs to pin workers to (round-robin if shorter than workers).
+    #[serde(default)]
+    pub cores: Vec<usize>,
+    /// Per-request host allow/deny policy (live-reloaded via [`AturConf::load_hot_reload`]).
+    #[serde(default)]
+    pub policy: ProxyPolicyConf,
+}
+
+impl Default for HttpProxyConf {
+    fn default() -> Self {
+        Self {
+            listen: "0.0.0.0:8080".into(),
+            workers: default_http_workers(),
+            cores: Vec::new(),
+            policy: ProxyPolicyConf::default(),
+        }
+    }
+}
+
+/// Host-level ACL evaluated before any upstream connect.
+///
+/// - `deny_hosts` always wins.
+/// - If `allow_hosts` is non-empty, only listed hosts are permitted.
+/// - Empty allow + empty deny = allow all (default forwarder behavior).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProxyPolicyConf {
+    #[serde(default)]
+    pub allow_hosts: Vec<String>,
+    #[serde(default)]
+    pub deny_hosts: Vec<String>,
+}
+
+/// Default worker count when `http_proxy.workers` is omitted from TOML.
+pub fn default_http_workers() -> usize {
+    1
+}
+
+/// Normalize a configured worker count (numeric `http_proxy.workers`).
+///
+/// Values below 1 are treated as 1.
+pub fn resolve_worker_count(workers: usize) -> usize {
+    workers.max(1)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SocksProxyConf {
+    pub listen: String,
+}
+
+impl Default for SocksProxyConf {
+    fn default() -> Self {
+        Self {
+            listen: "0.0.0.0:1080".into(),
+        }
+    }
+}
 
 impl AturConf {
     pub async fn load() -> Result<Self, AturError> {
@@ -92,4 +159,140 @@ async fn file_mtime(path: &Path) -> Option<SystemTime> {
         .await
         .ok()
         .and_then(|meta| meta.modified().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_workers_is_one() {
+        assert_eq!(default_http_workers(), 1);
+        assert_eq!(HttpProxyConf::default().workers, 1);
+    }
+
+    #[test]
+    fn resolve_worker_count_clamps_zero() {
+        assert_eq!(resolve_worker_count(0), 1);
+        assert_eq!(resolve_worker_count(1), 1);
+        assert_eq!(resolve_worker_count(8), 8);
+    }
+
+    #[test]
+    fn deserializes_numeric_workers_from_toml() {
+        let conf: AturConf = toml::from_str(
+            r#"
+            [http_proxy]
+            listen = "127.0.0.1:8080"
+            workers = 3
+            cores = [1, 2]
+
+            [socks_proxy]
+            listen = "127.0.0.1:1080"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(conf.http_proxy.workers, 3);
+        assert_eq!(conf.http_proxy.cores, vec![1, 2]);
+        assert_eq!(conf.http_proxy.listen, "127.0.0.1:8080");
+        assert!(conf.http_proxy.policy.allow_hosts.is_empty());
+        assert!(conf.http_proxy.policy.deny_hosts.is_empty());
+    }
+
+    #[test]
+    fn deserializes_policy_hosts() {
+        let conf: AturConf = toml::from_str(
+            r#"
+            [http_proxy]
+            listen = "127.0.0.1:8080"
+            [http_proxy.policy]
+            allow_hosts = ["ok.test"]
+            deny_hosts = ["evil.test"]
+
+            [socks_proxy]
+            listen = "127.0.0.1:1080"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(conf.http_proxy.policy.allow_hosts, vec!["ok.test"]);
+        assert_eq!(conf.http_proxy.policy.deny_hosts, vec!["evil.test"]);
+    }
+
+    #[test]
+    fn omitted_workers_defaults_to_one() {
+        let conf: AturConf = toml::from_str(
+            r#"
+            [http_proxy]
+            listen = "0.0.0.0:8080"
+
+            [socks_proxy]
+            listen = "0.0.0.0:1080"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(conf.http_proxy.workers, 1);
+        assert!(conf.http_proxy.cores.is_empty());
+    }
+
+    #[tokio::test]
+    async fn load_from_path_reads_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atur.toml");
+        std::fs::write(
+            &path,
+            r#"
+            [http_proxy]
+            listen = "127.0.0.1:9090"
+            workers = 2
+
+            [socks_proxy]
+            listen = "127.0.0.1:1080"
+            "#,
+        )
+        .unwrap();
+
+        let conf = AturConf::load_from_path(&path).await.unwrap();
+        assert_eq!(conf.http_proxy.listen, "127.0.0.1:9090");
+        assert_eq!(conf.http_proxy.workers, 2);
+    }
+
+    #[tokio::test]
+    async fn load_from_path_missing_file_errors() {
+        let err = AturConf::load_from_path("/tmp/atur-does-not-exist-xyz.toml")
+            .await
+            .unwrap_err();
+        assert!(matches!(err.kind(), crate::AturErrorKind::Config));
+        assert!(err.hint().is_some());
+    }
+
+    #[test]
+    fn default_config_path_honors_env() {
+        let _guard = EnvGuard::set("ATUR_CONFIG", "/tmp/custom-atur.toml");
+        assert_eq!(
+            default_config_path(),
+            PathBuf::from("/tmp/custom-atur.toml")
+        );
+    }
+
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let prev = std::env::var_os(key);
+            unsafe { std::env::set_var(key, value) };
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => unsafe { std::env::set_var(self.key, v) },
+                None => unsafe { std::env::remove_var(self.key) },
+            }
+        }
+    }
 }

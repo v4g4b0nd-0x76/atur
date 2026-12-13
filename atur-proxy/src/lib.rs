@@ -124,3 +124,36 @@ impl From<io::Error> for AturError {
         Self::io(value.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_display_includes_hint() {
+        let err = AturError::config_with_hint("missing file", "create atur.toml");
+        let text = err.to_string();
+        assert!(text.contains("missing file"));
+        assert!(text.contains("create atur.toml"));
+        assert!(matches!(err.kind(), AturErrorKind::Config));
+        assert_eq!(err.hint(), Some("create atur.toml"));
+    }
+
+    #[test]
+    fn io_error_from_std() {
+        let err = AturError::from(io::Error::other("boom"));
+        assert!(matches!(err.kind(), AturErrorKind::Io));
+        assert!(err.to_string().contains("boom"));
+    }
+
+    #[test]
+    fn process_and_io_constructors() {
+        assert!(matches!(
+            AturError::process("x").kind(),
+            AturErrorKind::Process
+        ));
+        assert!(matches!(AturError::io("y").kind(), AturErrorKind::Io));
+        assert!(AturError::io_with_hint("a", "b").hint().is_some());
+        assert!(AturError::process_with_hint("a", "b").hint().is_some());
+    }
+}

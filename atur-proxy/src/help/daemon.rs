@@ -268,3 +268,37 @@ pub fn daemonize() -> Result<(), AturError> {
         "run without --background on this platform",
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pid_path_is_under_logs() {
+        assert_eq!(pid_path(), PathBuf::from("logs/atur-proxy.pid"));
+    }
+
+    #[test]
+    fn write_read_remove_pid_roundtrip() {
+        let _ = std::fs::remove_file(pid_path());
+        write_pid().expect("write_pid");
+        let pid = read_pid().expect("read_pid");
+        assert_eq!(pid, std::process::id());
+        assert!(is_running(pid));
+        remove_pid();
+        assert!(read_pid().is_err());
+    }
+
+    #[test]
+    fn read_pid_missing_is_process_error() {
+        let _ = std::fs::remove_file(pid_path());
+        let err = read_pid().unwrap_err();
+        assert!(matches!(err.kind(), crate::AturErrorKind::Process));
+        assert!(err.hint().is_some());
+    }
+
+    #[test]
+    fn is_running_detects_current_process() {
+        assert!(is_running(std::process::id()));
+    }
+}

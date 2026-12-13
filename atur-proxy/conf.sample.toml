@@ -1,0 +1,17 @@
+[http_proxy]
+listen = "0.0.0.0:8080"
+# Numeric worker count (default: 1). Each worker is a pinned current_thread runtime.
+workers = 1
+# Optional explicit CPU cores (round-robin across workers).
+# Tip: generate with `./scripts/pick-idle-cores.sh 1`
+# cores = [0]
+
+# Per-request host ACL (deny wins; non-empty allow_hosts is an allow-list).
+[http_proxy.policy]
+allow_hosts = []
+deny_hosts = []
+# deny_hosts = ["evil.example"]
+# allow_hosts = ["api.example"]
+
+[socks_proxy]
+listen = "0.0.0.0:1080"

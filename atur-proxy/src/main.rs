@@ -1,8 +1,11 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use atur_proxy::help::config::{default_config_path, AturConf};
 use atur_proxy::help::{daemon, shutdown};
+use atur_proxy::net::listen::start_http_proxy;
 use atur_proxy::AturError;
 use clap::{Parser, ValueEnum};
 use tokio_util::sync::CancellationToken;
@@ -92,7 +95,9 @@ fn daemonize_sync() -> Result<(), AturError> {
     Ok(())
 }
 
-#[tokio::main(flavor = "multi_thread")]
+/// Coordinator runtime only (signals / config). Dataplane workers each build
+/// their own `current_thread` runtime so tasks cannot steal across cores.
+#[tokio::main(flavor = "current_thread")]
 async fn tokio_main(cli: Cli) -> Result<(), AturError> {
     if cli.foreground {
         return daemon::run_foreground().await;
@@ -102,24 +107,36 @@ async fn tokio_main(cli: Cli) -> Result<(), AturError> {
 
     let shutdown = shutdown::install(CancellationToken::new());
 
-    let _hot_conf = if cli.hotreload {
+    let conf = if cli.hotreload {
         info!(path = %cli.config.display(), "loading config with hot reload");
-        Some(AturConf::load_hot_reload(&cli.config).await?)
+        AturConf::load_hot_reload(&cli.config).await?
     } else {
         info!(path = %cli.config.display(), "loading config");
-        AturConf::load_from_path(&cli.config).await?;
-        None
+        let loaded = AturConf::load_from_path(&cli.config).await?;
+        Arc::new(ArcSwap::from_pointee(loaded))
     };
 
-    info!(
-        background = cli.background,
-        hotreload = cli.hotreload,
-        log = cli.log.as_str(),
-        "Atur Proxy started"
-    );
+    {
+        let snap = conf.load();
+        info!(
+            background = cli.background,
+            hotreload = cli.hotreload,
+            log = cli.log.as_str(),
+            listen = %snap.http_proxy.listen,
+            workers = snap.http_proxy.workers,
+            allow_hosts = snap.http_proxy.policy.allow_hosts.len(),
+            deny_hosts = snap.http_proxy.policy.deny_hosts.len(),
+            "Atur Proxy started"
+        );
+    }
 
-    // Workers should take `shutdown.child_token()` and select on `.cancelled()`.
+    // One shutdown token shared by workers (accept-loop only; not per connection).
+    let workers = start_http_proxy(Arc::clone(&conf), shutdown.clone())?;
+
     shutdown::cancelled(&shutdown).await;
+
+    // Cancel has been signalled; wait for pinned workers to exit.
+    workers.join();
 
     if cli.background {
         daemon::remove_pid();

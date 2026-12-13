@@ -28,7 +28,8 @@ reqwest = { version = "0.12", default-features = false, features = [
     "rustls-tls",
     "json",
 ] }
-socket2 = "0.5"
+socket2 = { version = "0.5", features = ["all"] }
+core_affinity = "0.8"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3", default-features = false, features = [
     "env-filter",
@@ -62,9 +63,20 @@ anstream = "0.6"
 tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }
 
+[[example]]
+name = "bench_http_proxy"
+path = "examples/bench_http_proxy.rs"
+
+[[example]]
+name = "bench_alloc_profile"
+path = "examples/bench_alloc_profile.rs"
+
 [features]
 rand_core = []
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+io-uring = "0.7"
 
