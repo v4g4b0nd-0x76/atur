@@ -1,18 +1,16 @@
-//! HTTP proxy listener: `socket2` bind + `io_uring` accept (completion-driven).
+//! HTTP proxy listener: `socket2` bind + platform accept backend.
 //!
-//! Accept waits on the ring's registered eventfd via Tokio [`AsyncFd`] — no busy
-//! poll / SQPOLL. Each worker runs on its own pinned `current_thread` runtime.
+//! - **Linux:** `io_uring` Accept + eventfd (completion-driven, no busy-poll).
+//! - **macOS / other Unix:** Tokio `TcpListener` (kqueue under the hood) from the
+//!   same `SO_REUSEPORT` listen socket — Darwin has no io_uring.
 
 use std::net::SocketAddr;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::ptr;
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use arc_swap::ArcSwap;
-use io_uring::{opcode, types, IoUring};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
-use tokio::io::unix::AsyncFd;
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
@@ -21,10 +19,8 @@ use crate::help::config::{resolve_worker_count, AturConf};
 use crate::net::egress::EgressPlan;
 use crate::net::proxy::{handle_proxy_stream_pooled, UpstreamPool};
 use crate::net::runtime::{core_for_worker, spawn_pinned_current_thread};
+use crate::net::socket_opts;
 use crate::AturError;
-
-const URING_ENTRIES: u32 = 256;
-const USERDATA_ACCEPT: u64 = 1;
 
 /// Owns worker threads for the HTTP proxy dataplane.
 pub struct HttpProxyWorkers {
@@ -39,8 +35,7 @@ impl HttpProxyWorkers {
     }
 }
 
-/// Bind a TCP listen socket and return the raw `socket2::Socket` (non-blocking,
-/// `SO_REUSEADDR` + `SO_REUSEPORT`).
+/// Bind a TCP listen socket (non-blocking, `SO_REUSEADDR` + platform reuse/port tweaks).
 pub fn bind_http_listener(addr: SocketAddr) -> Result<Socket, AturError> {
     let domain = if addr.is_ipv4() {
         Domain::IPV4
@@ -59,11 +54,7 @@ pub fn bind_http_listener(addr: SocketAddr) -> Result<Socket, AturError> {
         AturError::io(format!("failed to set SO_REUSEADDR on {addr}: {e}"))
     })?;
 
-    // Linux: allow one listen socket per worker on the same port.
-    #[cfg(target_os = "linux")]
-    socket.set_reuse_port(true).map_err(|e| {
-        AturError::io(format!("failed to set SO_REUSEPORT on {addr}: {e}"))
-    })?;
+    socket_opts::tune_listen_socket(&socket)?;
 
     socket.set_nonblocking(true).map_err(|e| {
         AturError::io(format!("failed to set O_NONBLOCK on {addr}: {e}"))
@@ -78,7 +69,8 @@ pub fn bind_http_listener(addr: SocketAddr) -> Result<Socket, AturError> {
             )
         })?;
 
-    socket.listen(1024).map_err(|e| {
+    // Larger backlog on multi-worker + keep-alive client bursts.
+    socket.listen(2048).map_err(|e| {
         AturError::io(format!("failed to listen on {addr}: {e}"))
     })?;
 
@@ -86,9 +78,6 @@ pub fn bind_http_listener(addr: SocketAddr) -> Result<Socket, AturError> {
 }
 
 /// Start pinned workers from a live config handle.
-///
-/// Listen address and worker count are taken from the current snapshot at start.
-/// Per-request policy reads `conf` via [`ArcSwap`]; egress uses the pre-resolved plan.
 pub fn start_http_proxy(
     conf: Arc<ArcSwap<AturConf>>,
     egress: Arc<ArcSwap<EgressPlan>>,
@@ -108,7 +97,6 @@ pub fn start_http_proxy(
 
     for idx in 0..workers {
         let core_id = core_for_worker(idx, &cores);
-        // One cancel token per worker (accept loop only — not passed into connections).
         let cancel = cancel.child_token();
         let conf = Arc::clone(&conf);
         let egress = Arc::clone(&egress);
@@ -121,8 +109,24 @@ pub fn start_http_proxy(
         joins.push(handle);
     }
 
-    info!(%addr, workers, "HTTP proxy listeners starting");
+    info!(
+        %addr,
+        workers,
+        accept = accept_backend_name(),
+        "HTTP proxy listeners starting"
+    );
     Ok(HttpProxyWorkers { joins })
+}
+
+fn accept_backend_name() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        "io_uring"
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "tokio_kqueue"
+    }
 }
 
 async fn worker_main(
@@ -141,48 +145,86 @@ async fn worker_main(
         }
     };
 
-    let listen_fd = listener.as_raw_fd();
     info!(
         worker = worker_idx,
         core = core_id,
         %addr,
-        fd = listen_fd,
-        "HTTP proxy worker listening (io_uring accept)"
+        fd = listener.as_raw_fd(),
+        accept = accept_backend_name(),
+        "HTTP proxy worker listening"
     );
 
-    let mut ring = match IoUring::new(URING_ENTRIES) {
-        Ok(r) => r,
-        Err(e) => {
-            error!(error = %e, worker = worker_idx, "io_uring init failed");
-            return;
-        }
-    };
+    let pool = UpstreamPool::new(64);
 
-    let eventfd = match create_eventfd() {
-        Ok(fd) => fd,
-        Err(e) => {
-            error!(error = %e, worker = worker_idx, "eventfd create failed");
-            return;
+    #[cfg(target_os = "linux")]
+    {
+        if let Err(e) = linux_accept_loop(worker_idx, listener, cancel, conf, egress, pool).await {
+            error!(error = %e, worker = worker_idx, "accept loop exited");
         }
-    };
-
-    if let Err(e) = ring.submitter().register_eventfd(eventfd.as_raw_fd()) {
-        error!(error = %e, worker = worker_idx, "io_uring register_eventfd failed");
-        return;
     }
 
-    // SAFETY: `eventfd` is a valid OwnedFd we exclusively own for this worker.
-    let async_efd = match unsafe { AsyncFd::register(eventfd) } {
-        Ok(a) => a,
-        Err(e) => {
-            error!(error = %e, worker = worker_idx, "AsyncFd register failed");
-            return;
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Err(e) = kqueue_accept_loop(worker_idx, listener, cancel, conf, egress, pool).await {
+            error!(error = %e, worker = worker_idx, "accept loop exited");
         }
-    };
+    }
+}
 
-    // Keep the listen socket alive for the loop lifetime.
+#[cfg(not(target_os = "linux"))]
+async fn handle_tcp_stream(
+    stream: TcpStream,
+    pool: UpstreamPool,
+    conf: Arc<ArcSwap<AturConf>>,
+    egress: Arc<ArcSwap<EgressPlan>>,
+) -> Result<(), AturError> {
+    let stream = tune_accepted_stream(stream)?;
+    handle_proxy_stream_pooled(stream, pool, conf, egress).await
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tune_accepted_stream(stream: TcpStream) -> Result<TcpStream, AturError> {
+    let std_stream = stream
+        .into_std()
+        .map_err(|e| AturError::io(format!("TcpStream::into_std failed: {e}")))?;
+    let sock = Socket::from(std_stream);
+    let _ = socket_opts::tune_stream_socket(&sock);
+    let std_stream: std::net::TcpStream = sock.into();
+    TcpStream::from_std(std_stream)
+        .map_err(|e| AturError::io(format!("tokio TcpStream::from_std failed: {e}")))
+}
+
+// --- Linux: io_uring Accept -------------------------------------------------
+
+#[cfg(target_os = "linux")]
+async fn linux_accept_loop(
+    worker_idx: usize,
+    listener: Socket,
+    cancel: CancellationToken,
+    conf: Arc<ArcSwap<AturConf>>,
+    egress: Arc<ArcSwap<EgressPlan>>,
+    pool: UpstreamPool,
+) -> Result<(), AturError> {
+    use io_uring::IoUring;
+    use tokio::io::unix::AsyncFd;
+
+    const URING_ENTRIES: u32 = 256;
+    const USERDATA_ACCEPT: u64 = 1;
+
+    let listen_fd = listener.as_raw_fd();
+    let mut ring = IoUring::new(URING_ENTRIES)
+        .map_err(|e| AturError::io(format!("io_uring init failed: {e}")))?;
+
+    let eventfd = create_eventfd()?;
+    ring.submitter()
+        .register_eventfd(eventfd.as_raw_fd())
+        .map_err(|e| AturError::io(format!("io_uring register_eventfd failed: {e}")))?;
+
+    // SAFETY: eventfd OwnedFd exclusively owned by this worker.
+    let async_efd = unsafe { AsyncFd::register(eventfd) }
+        .map_err(|e| AturError::io(format!("AsyncFd register failed: {e}")))?;
+
     let _listener = listener;
-    let pool = UpstreamPool::new(64);
 
     loop {
         tokio::select! {
@@ -190,54 +232,49 @@ async fn worker_main(
                 info!(worker = worker_idx, "HTTP proxy worker shutting down");
                 break;
             }
-            accepted = accept_one(&mut ring, &async_efd, listen_fd) => {
+            accepted = accept_one_uring(&mut ring, &async_efd, listen_fd, USERDATA_ACCEPT) => {
                 match accepted {
                     Ok(conn_fd) => {
                         let pool = pool.clone();
                         let conf = Arc::clone(&conf);
                         let egress = Arc::clone(&egress);
                         tokio::spawn(async move {
-                            if let Err(e) = handle_connection(conn_fd, pool, conf, egress).await {
+                            if let Err(e) = handle_accepted_fd(conn_fd, pool, conf, egress).await {
                                 warn!(error = %e, "connection handler error");
                             }
                         });
                     }
-                    Err(e) => {
-                        warn!(error = %e, worker = worker_idx, "accept failed");
-                    }
+                    Err(e) => warn!(error = %e, worker = worker_idx, "accept failed"),
                 }
             }
         }
     }
+    Ok(())
 }
 
-/// Completion-driven accept: submit `Accept`, await eventfd readability, harvest CQE.
-///
-/// Important: `AsyncFd` is edge-triggered. If we drain the eventfd and call
-/// `clear_ready()` while a CQE is already (or becomes) visible in the CQ without
-/// a further eventfd write, the next `readable().await` can hang forever. Always
-/// harvest the CQ *before* waiting and again after each wake, and only clear
-/// readiness when the CQ is empty.
-async fn accept_one(
-    ring: &mut IoUring,
-    async_efd: &AsyncFd<OwnedFd>,
-    listen_fd: RawFd,
-) -> Result<RawFd, AturError> {
+#[cfg(target_os = "linux")]
+async fn accept_one_uring(
+    ring: &mut io_uring::IoUring,
+    async_efd: &tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>,
+    listen_fd: std::os::fd::RawFd,
+    userdata: u64,
+) -> Result<std::os::fd::RawFd, AturError> {
+    use std::ptr;
+
+    use io_uring::{opcode, types};
+
     let accept = opcode::Accept::new(types::Fd(listen_fd), ptr::null_mut(), ptr::null_mut())
         .build()
-        .user_data(USERDATA_ACCEPT);
+        .user_data(userdata);
 
-    // SAFETY: accept SQE pointers are null (kernel ignores peer addr); entry lives until push.
     unsafe {
         ring.submission()
             .push(&accept)
             .map_err(|e| AturError::io(format!("io_uring SQ push failed: {e}")))?;
     }
-
     ring.submit()
         .map_err(|e| AturError::io(format!("io_uring submit failed: {e}")))?;
 
-    // Fast path: Accept may complete before we sleep (and may not need a wake).
     if let Some(fd) = take_accept_cqe(ring)? {
         return Ok(fd);
     }
@@ -247,31 +284,22 @@ async fn accept_one(
             .readable()
             .await
             .map_err(|e| AturError::io(format!("eventfd wait failed: {e}")))?;
-
         clear_eventfd(async_efd.get_ref().as_raw_fd())?;
-
-        // Harvest after the notification *before* clear_ready. A CQE already in
-        // the ring will not generate another eventfd edge once drained.
         if let Some(fd) = take_accept_cqe(ring)? {
             guard.clear_ready();
             return Ok(fd);
         }
-
-        // Spurious wake or stale eventfd count: drop readiness and wait for a
-        // new edge. A real completion will write eventfd again.
         guard.clear_ready();
     }
 }
 
-/// Sync the CQ and take one Accept completion, if present.
-fn take_accept_cqe(ring: &mut IoUring) -> Result<Option<RawFd>, AturError> {
+#[cfg(target_os = "linux")]
+fn take_accept_cqe(ring: &mut io_uring::IoUring) -> Result<Option<std::os::fd::RawFd>, AturError> {
     let mut cq = ring.completion();
     cq.sync();
     let Some(cqe) = cq.next() else {
         return Ok(None);
     };
-    // We only submit Accept with this userdata on this ring.
-    debug_assert_eq!(cqe.user_data(), USERDATA_ACCEPT);
     let result = cqe.result();
     if result < 0 {
         return Err(AturError::io(format!(
@@ -282,26 +310,31 @@ fn take_accept_cqe(ring: &mut IoUring) -> Result<Option<RawFd>, AturError> {
     Ok(Some(result))
 }
 
-async fn handle_connection(
-    fd: RawFd,
+#[cfg(target_os = "linux")]
+async fn handle_accepted_fd(
+    fd: std::os::fd::RawFd,
     pool: UpstreamPool,
     conf: Arc<ArcSwap<AturConf>>,
     egress: Arc<ArcSwap<EgressPlan>>,
 ) -> Result<(), AturError> {
-    // SAFETY: fd was just accepted from io_uring and is exclusively owned here.
+    use std::os::fd::FromRawFd;
+
+    // SAFETY: fd just accepted from io_uring; exclusive ownership.
     let std_stream = unsafe { std::net::TcpStream::from_raw_fd(fd) };
     std_stream
         .set_nonblocking(true)
         .map_err(|e| AturError::io(format!("set_nonblocking on accepted fd failed: {e}")))?;
-
+    let sock = Socket::from(std_stream);
+    let _ = socket_opts::tune_stream_socket(&sock);
+    let std_stream: std::net::TcpStream = sock.into();
     let stream = TcpStream::from_std(std_stream)
         .map_err(|e| AturError::io(format!("tokio TcpStream::from_std failed: {e}")))?;
-    let _ = stream.set_nodelay(true);
-
     handle_proxy_stream_pooled(stream, pool, conf, egress).await
 }
 
-fn create_eventfd() -> Result<OwnedFd, AturError> {
+#[cfg(target_os = "linux")]
+fn create_eventfd() -> Result<std::os::fd::OwnedFd, AturError> {
+    use std::os::fd::{FromRawFd, OwnedFd};
     let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
     if fd < 0 {
         return Err(AturError::io(format!(
@@ -309,11 +342,11 @@ fn create_eventfd() -> Result<OwnedFd, AturError> {
             std::io::Error::last_os_error()
         )));
     }
-    // SAFETY: fd is a valid eventfd we exclusively own.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn clear_eventfd(fd: RawFd) -> Result<(), AturError> {
+#[cfg(target_os = "linux")]
+fn clear_eventfd(fd: std::os::fd::RawFd) -> Result<(), AturError> {
     let mut buf = [0u8; 8];
     let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
     if n < 0 {
@@ -322,6 +355,51 @@ fn clear_eventfd(fd: RawFd) -> Result<(), AturError> {
             return Ok(());
         }
         return Err(AturError::io(format!("eventfd read failed: {err}")));
+    }
+    Ok(())
+}
+
+// --- macOS / BSD: Tokio TcpListener (kqueue) ---------------------------------
+
+#[cfg(not(target_os = "linux"))]
+async fn kqueue_accept_loop(
+    worker_idx: usize,
+    listener: Socket,
+    cancel: CancellationToken,
+    conf: Arc<ArcSwap<AturConf>>,
+    egress: Arc<ArcSwap<EgressPlan>>,
+    pool: UpstreamPool,
+) -> Result<(), AturError> {
+    // Move socket2 fd into std then Tokio — drives accept via kqueue on Darwin.
+    let std_listener: std::net::TcpListener = listener.into();
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|e| AturError::io(format!("set_nonblocking on listener failed: {e}")))?;
+    let listener = tokio::net::TcpListener::from_std(std_listener)
+        .map_err(|e| AturError::io(format!("TcpListener::from_std failed: {e}")))?;
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                info!(worker = worker_idx, "HTTP proxy worker shutting down");
+                break;
+            }
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((stream, _)) => {
+                        let pool = pool.clone();
+                        let conf = Arc::clone(&conf);
+                        let egress = Arc::clone(&egress);
+                        tokio::spawn(async move {
+                            if let Err(e) = handle_tcp_stream(stream, pool, conf, egress).await {
+                                warn!(error = %e, "connection handler error");
+                            }
+                        });
+                    }
+                    Err(e) => warn!(error = %e, worker = worker_idx, "accept failed"),
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -379,6 +457,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn create_and_clear_eventfd() {
+        use std::os::fd::AsRawFd;
         let fd = create_eventfd().expect("eventfd");
         clear_eventfd(fd.as_raw_fd()).expect("clear");
     }

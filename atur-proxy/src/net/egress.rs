@@ -17,7 +17,7 @@ use crate::AturError;
 /// Pre-resolved outbound plan (built when config loads / reloads).
 #[derive(Debug, Clone, Default)]
 pub struct EgressPlan {
-    /// Interface name if configured (for logging / SO_BINDTODEVICE fallback).
+    /// Interface name if configured (Linux `SO_BINDTODEVICE` / macOS `IP_BOUND_IF`).
     pub iface: Option<String>,
     pub bind_v4: Option<Ipv4Addr>,
     pub bind_v6: Option<Ipv6Addr>,
@@ -216,6 +216,8 @@ fn bind_and_connect(
         AturError::io(format!("socket create failed: {e}"))
     })?;
 
+    let _ = crate::net::socket_opts::tune_stream_socket(&socket);
+
     if let Some(ip) = bind_ip {
         let local = SocketAddr::new(ip, 0);
         socket
@@ -228,11 +230,9 @@ fn bind_and_connect(
             })?;
     }
 
-    #[cfg(target_os = "linux")]
     if let Some(name) = iface {
         // Stronger than IP bind when multiple IPs share a route table.
-        if let Err(e) = bind_to_device(&socket, name) {
-            // IP bind may already be enough; log as soft failure only if bind_ip missing.
+        if let Err(e) = bind_socket_to_iface(&socket, name, addr.is_ipv4()) {
             if bind_ip.is_none() {
                 return Err(e);
             }
@@ -256,8 +256,25 @@ fn bind_and_connect(
         .map_err(|e| AturError::io(format!("tokio from_std failed: {e}")))
 }
 
+fn bind_socket_to_iface(socket: &Socket, iface: &str, is_v4: bool) -> Result<(), AturError> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = is_v4;
+        bind_to_device_linux(socket, iface)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        bind_to_iface_macos(socket, iface, is_v4)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (socket, iface, is_v4);
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "linux")]
-fn bind_to_device(socket: &Socket, iface: &str) -> Result<(), AturError> {
+fn bind_to_device_linux(socket: &Socket, iface: &str) -> Result<(), AturError> {
     use std::os::fd::AsFd;
     let fd = socket.as_fd().as_raw_fd();
     let name = std::ffi::CString::new(iface).map_err(|_| {
@@ -279,6 +296,54 @@ fn bind_to_device(socket: &Socket, iface: &str) -> Result<(), AturError> {
                 std::io::Error::last_os_error()
             ),
             "CAP_NET_RAW may be required, or use bind by interface IP only",
+        ));
+    }
+    Ok(())
+}
+
+/// Darwin: bind outbound traffic to an interface index (`IP_BOUND_IF` / `IPV6_BOUND_IF`).
+#[cfg(target_os = "macos")]
+fn bind_to_iface_macos(socket: &Socket, iface: &str, is_v4: bool) -> Result<(), AturError> {
+    use std::ffi::CString;
+    use std::os::fd::AsFd;
+
+    let cname = CString::new(iface).map_err(|_| {
+        AturError::config(format!("interface name `{iface}` contains NUL"))
+    })?;
+    let ifindex = unsafe { libc::if_nametoindex(cname.as_ptr()) };
+    if ifindex == 0 {
+        return Err(AturError::io_with_hint(
+            format!(
+                "if_nametoindex `{iface}` failed: {}",
+                std::io::Error::last_os_error()
+            ),
+            "check `ifconfig -l` for the correct interface name (e.g. `en0`, `lo0`)",
+        ));
+    }
+
+    let fd = socket.as_fd().as_raw_fd();
+    let idx = ifindex as libc::c_uint;
+    let (level, opt) = if is_v4 {
+        (libc::IPPROTO_IP, libc::IP_BOUND_IF)
+    } else {
+        (libc::IPPROTO_IPV6, libc::IPV6_BOUND_IF)
+    };
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            opt,
+            (&idx as *const libc::c_uint).cast(),
+            std::mem::size_of_val(&idx) as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        return Err(AturError::io_with_hint(
+            format!(
+                "IP_BOUND_IF `{iface}` (ifindex={ifindex}) failed: {}",
+                std::io::Error::last_os_error()
+            ),
+            "ensure the interface is up, or rely on bind by interface IP only",
         ));
     }
     Ok(())
@@ -502,9 +567,16 @@ mod tests {
     }
 
     #[test]
-    fn loopback_iface_resolves_on_linux() {
+    fn loopback_iface_resolves() {
         let mut p = ProxyPolicyConf::default();
-        p.outbound_interface = "lo".into();
+        #[cfg(target_os = "macos")]
+        {
+            p.outbound_interface = "lo0".into();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            p.outbound_interface = "lo".into();
+        }
         let plan = EgressPlan::from_policy(&p).unwrap();
         assert!(plan.bind_v4.is_some() || plan.bind_v6.is_some());
     }

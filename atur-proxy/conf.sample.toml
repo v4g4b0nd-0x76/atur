@@ -14,6 +14,7 @@ deny_hosts = []
 # allow_hosts = ["api.example"]
 
 # Outbound NIC (empty = system default). Resolved once at config load — not per request.
+# Linux: SO_BINDTODEVICE (e.g. "eth1"). macOS: IP_BOUND_IF (e.g. "en0").
 # outbound_interface = "eth1"
 
 # Forward (bypass) through another proxy: client → atur → parent → destination.

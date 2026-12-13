@@ -4,6 +4,7 @@ pub mod listen;
 pub mod policy;
 pub mod proxy;
 pub mod runtime;
+pub mod socket_opts;
 
 pub use cpu_load::{parse_proc_stat_cpus, pick_least_busy_cores, rank_cores_by_idle, CpuCounters};
 pub use egress::{EgressPlan, ParentProxy};

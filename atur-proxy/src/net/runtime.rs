@@ -21,7 +21,7 @@ pub fn pin_handler_to_core(core_id: usize) -> Result<(), AturError> {
         .ok_or_else(|| {
             AturError::process_with_hint(
                 format!("CPU core {core_id} is not available"),
-                "check `http_proxy.cores` in the config against /proc/cpuinfo",
+                "check `http_proxy.cores` against available CPUs (`nproc` / `sysctl -n hw.ncpu`)",
             )
         })?;
 
