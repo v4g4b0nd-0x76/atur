@@ -258,7 +258,24 @@ pub fn install(opts: &InstallOpts) -> Result<BrowserStatus, BrowserError> {
                 "{{\n  \"ExtensionSettings\": {{}},\n  \"_atur\": {{\n    \"filterSubscribe\": \"{subscribe_url}\",\n    \"note\": \"Enable uBlock Origin and subscribe to atur-ads\"\n  }}\n}}\n"
             )
         };
-        for dir in chromium_policy_dirs() {
+        // Prefer google-chrome when --app chrome; otherwise all Chromium-family dirs.
+        let dirs = if opts.app == BrowserApp::Chrome {
+            chromium_policy_dirs()
+                .into_iter()
+                .filter(|d| {
+                    let s = d.to_string_lossy();
+                    s.contains("google-chrome") && !s.contains("beta")
+                })
+                .collect::<Vec<_>>()
+        } else {
+            chromium_policy_dirs()
+        };
+        let dirs = if dirs.is_empty() {
+            chromium_policy_dirs()
+        } else {
+            dirs
+        };
+        for dir in dirs {
             let dest = dir.join("atur-adblock.json");
             if opts.dry_run {
                 notes.push(format!("dry-run: policy → {}", dest.display()));
@@ -300,19 +317,17 @@ pub fn install(opts: &InstallOpts) -> Result<BrowserStatus, BrowserError> {
 
     if opts.open_subscribe && !opts.dry_run {
         let file_url = format!("file://{}", helper.display());
-        match open_url(&file_url) {
-            Ok(()) => notes.push("opened local subscribe helper (click Subscribe in the page)".into()),
-            Err(_) => {
-                let _ = open_url(&abp);
-                notes.push(
-                    "could not open helper; try pasting the filter list URL into uBO Import".into(),
-                );
+        match open_in_app(opts.app, &file_url) {
+            Ok(bin) => notes.push(format!(
+                "opened subscribe helper in {bin} (click Subscribe on the page)"
+            )),
+            Err(e) => {
+                notes.push(format!("open failed ({e}); open manually: {}", helper.display()));
             }
         }
     } else {
         notes.push(
-            "tip: atur-proxy detector browser install --open  # opens local subscribe helper"
-                .into(),
+            "tip: atur-proxy detector browser install --app chrome --open".into(),
         );
     }
 
@@ -462,16 +477,65 @@ fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn open_url(url: &str) -> Result<(), BrowserError> {
+/// Open `url` in a browser matching `--app` (not the desktop default via xdg-open).
+fn open_in_app(app: BrowserApp, url: &str) -> Result<&'static str, BrowserError> {
+    let candidates: &[&str] = match app {
+        BrowserApp::Chrome => &[
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+            "brave-browser",
+            "microsoft-edge",
+        ],
+        BrowserApp::Firefox => &["firefox", "firefox-bin"],
+        BrowserApp::All => &[
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+            "firefox",
+            "brave-browser",
+        ],
+    };
+
+    for bin in candidates {
+        if which(bin).is_none() {
+            continue;
+        }
+        let status = std::process::Command::new(bin).arg(url).status();
+        match status {
+            Ok(s) if s.success() => return Ok(*bin),
+            // Some browsers return non-zero when handing off to an existing process.
+            Ok(_) => return Ok(*bin),
+            Err(_) => continue,
+        }
+    }
+
+    // Last resort: desktop default (may be the "wrong" browser).
     let status = std::process::Command::new("xdg-open").arg(url).status();
     match status {
-        Ok(s) if s.success() => Ok(()),
+        Ok(s) if s.success() => Ok("xdg-open"),
         _ => {
             let status = std::process::Command::new("open").arg(url).status();
             match status {
-                Ok(s) if s.success() => Ok(()),
-                _ => Err(BrowserError::Msg(format!("could not open URL: {url}"))),
+                Ok(s) if s.success() => Ok("open"),
+                _ => Err(BrowserError::Msg(format!(
+                    "no suitable browser for {app:?}; open manually: {url}"
+                ))),
             }
         }
     }
+}
+
+fn which(bin: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        for dir in std::env::split_paths(&paths) {
+            let p = dir.join(bin);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        None
+    })
 }
