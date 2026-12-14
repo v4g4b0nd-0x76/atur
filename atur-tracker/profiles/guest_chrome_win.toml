@@ -1,0 +1,9 @@
+name = "guest_chrome_win"
+rationale = "Generic Windows Chrome guest — bland Sec-CH-UA pack"
+
+[headers]
+User-Agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+Accept-Language = "en-US,en;q=0.9"
+sec-ch-ua = "\"Chromium\";v=\"126\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"126\""
+sec-ch-ua-mobile = "?0"
+sec-ch-ua-platform = "\"Windows\""

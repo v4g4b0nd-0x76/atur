@@ -9,6 +9,7 @@ use atur_proxy::help::cli::{print_dim, print_header, print_ok, println_cmd_examp
 use atur_proxy::help::config::{AturConf, SAMPLE_CONFIG_TOML, write_sample_config};
 use atur_proxy::help::detector_cmd;
 use atur_proxy::help::detector_runtime;
+use atur_proxy::help::scan_cmd;
 use atur_proxy::help::system::EgressPlan;
 use atur_proxy::help::{daemon, shutdown, sysproxy};
 use atur_proxy::net::listen::{ProxyWorkers, start_http_proxy, start_socks_proxy};
@@ -62,6 +63,13 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some(Command::Scan(scan)) => match scan_cmd::run(scan) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                err.report();
+                ExitCode::FAILURE
+            }
+        },
         Some(Command::Serve(serve)) => dispatch_serve(serve),
         None => dispatch_serve(cli.serve),
     }

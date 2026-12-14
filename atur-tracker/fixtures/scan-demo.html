@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>atur-tracker fixture</title>
+</head>
+<body>
+  <h1>atur-tracker fixture</h1>
+  <p>Loads first-party and third-party-ish resources for browser QA.</p>
+  <script>
+    // First-party-ish relative + absolute same-origin
+    fetch("data:text/plain,first-party").catch(function () {});
+    // Third-party style hosts (may 404; companion still observes)
+    var imgs = [
+      "https://example.com/favicon.ico",
+      "https://www.google-analytics.com/g/collect?v=2",
+      "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"
+    ];
+    imgs.forEach(function (u) {
+      var i = new Image();
+      i.referrerPolicy = "no-referrer";
+      i.src = u;
+    });
+    fetch("https://httpbin.org/get").catch(function () {});
+  </script>
+</body>
+</html>

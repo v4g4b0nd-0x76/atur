@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "atur-tracker companion",
+  "version": "0.1.0",
+  "description": "Capture tab-origin tagged requests for atur-proxy scan",
+  "permissions": ["webRequest", "tabs", "storage"],
+  "host_permissions": ["<all_urls>", "http://127.0.0.1/*", "http://localhost/*"],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "atur-tracker@local",
+      "strict_min_version": "109.0"
+    }
+  }
+}

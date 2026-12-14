@@ -105,3 +105,19 @@ auto_install = false
 open_subscribe = false
 userscripts = true
 managed_policy = true
+
+# -----------------------------------------------------------------------------
+# Scan / tracker (atur-proxy scan …) — browser companion then opt-in MITM
+# Defaults live in CLI flags; this section documents recommended settings.
+# -----------------------------------------------------------------------------
+# [scan]
+# listen = "127.0.0.1:18080"
+# mode = "browser"          # browser | mitm | iface
+# interface = "eth0"        # Wireshark-style NIC sniff (CAP_NET_RAW)
+# iface_ports = [80, 443, 53]
+# ingest = "127.0.0.1:18765"
+# match = "ads?|doubleclick|googlesyndication"
+# origin_regex = "example\\.com"
+# mitm_ca = "~/.local/share/atur/mitm/ca.pem"
+# identity = "eu_desktop_firefox"   # or random
+# persist_dir = "~/.local/share/atur/tracker"

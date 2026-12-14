@@ -1,6 +1,6 @@
 [workspace]
 resolver = "1"
-members = ["atur-detector","atur-proxy"]
+members = ["atur-detector","atur-proxy","atur-tracker"]
 
 [workspace.package]
 version = "0.0.3"

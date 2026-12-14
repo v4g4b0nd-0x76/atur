@@ -4,6 +4,7 @@ pub mod daemon;
 pub mod detector_cmd;
 pub mod detector_runtime;
 pub mod logger;
+pub mod scan_cmd;
 pub mod shutdown;
 pub mod sysproxy;
 pub mod system;

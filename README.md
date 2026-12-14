@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/atur-mark.jpg" alt="Atur" width="160" />
+</p>
+
 # Atur
 
 HTTP + SOCKS5 forward proxy (`atur-proxy`): thread-per-core workers, keep-alive / CONNECT tunnels, upstream pooling, and per-request policy.

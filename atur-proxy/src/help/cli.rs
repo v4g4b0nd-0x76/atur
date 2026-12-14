@@ -11,6 +11,7 @@ use clap_complete::{Shell, generate};
 use crate::AturError;
 use crate::help::config::{ConfOverrides, UpstreamProxyKind};
 use crate::help::detector_cmd::DetectorCli;
+use crate::help::scan_cmd::ScanCli;
 use crate::help::sysproxy::SysproxyCli;
 
 pub fn header() -> Style {
@@ -262,6 +263,8 @@ pub enum Command {
     Config(ConfigCli),
     /// Detector pack update / explain / browser companion
     Detector(DetectorCli),
+    /// Request scan journal (browser companion + optional MITM)
+    Scan(ScanCli),
     /// Print shell tab-completion script (bash/zsh/fish/…)
     Completions {
         /// Shell to generate completions for
