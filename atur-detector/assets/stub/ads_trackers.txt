@@ -1,0 +1,10 @@
+# Network ad/tracker domains only (not googlevideo / Spotify media CDNs).
+doubleclick.net
+googlesyndication.com
+googleadservices.com
+google-analytics.com
+scorecardresearch.com
+adservice.google.com
+pagead2.googlesyndication.com
+adeventtracker.spotify.com
+spclient.wg.spotify.com

@@ -360,9 +360,9 @@ pub async fn handle_proxy_stream_pooled(
         );
 
         let plan = egress.load_full();
-        // Fast path: no host ACL configured → skip policy ArcSwap + Action match.
+        // Fast path: no host ACL / detector → skip policy ArcSwap + Action match.
         // Egress (iface / parent proxy) still applies via `plan`.
-        let disposition = if plan.acl_active {
+        let disposition = if plan.acl_active || plan.detector_active {
             let action = Policy::evaluate(&ctx, &conf);
             execute_action(&mut client, &pool, &plan, ctx, action).await?
         } else {

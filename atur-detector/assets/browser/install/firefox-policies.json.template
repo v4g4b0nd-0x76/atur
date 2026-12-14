@@ -1,0 +1,9 @@
+{
+  "policies": {
+    "ExtensionSettings": {},
+    "_atur": {
+      "filterSubscribe": "{{SUBSCRIBE_URL}}",
+      "note": "Install uBlock Origin from AMO, then import atur-ads filter list."
+    }
+  }
+}

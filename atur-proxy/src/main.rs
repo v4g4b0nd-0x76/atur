@@ -5,8 +5,10 @@ use arc_swap::ArcSwap;
 use atur_proxy::AturError;
 use atur_proxy::help::cli::write_completions;
 use atur_proxy::help::cli::{Cli, Command, ConfigCmd, ServeArgs};
-use atur_proxy::help::cli::{print_ok, println_cmd_example, print_dim, print_header};
-use atur_proxy::help::config::{write_sample_config, AturConf, SAMPLE_CONFIG_TOML};
+use atur_proxy::help::cli::{print_dim, print_header, print_ok, println_cmd_example};
+use atur_proxy::help::config::{AturConf, SAMPLE_CONFIG_TOML, write_sample_config};
+use atur_proxy::help::detector_cmd;
+use atur_proxy::help::detector_runtime;
 use atur_proxy::help::system::EgressPlan;
 use atur_proxy::help::{daemon, shutdown, sysproxy};
 use atur_proxy::net::listen::{ProxyWorkers, start_http_proxy, start_socks_proxy};
@@ -41,6 +43,25 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some(Command::Detector(det)) => {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    atur_proxy::AturError::process(format!("runtime build failed: {e}")).report();
+                    return ExitCode::FAILURE;
+                }
+            };
+            match rt.block_on(detector_cmd::run(det)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    err.report();
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some(Command::Serve(serve)) => dispatch_serve(serve),
         None => dispatch_serve(cli.serve),
     }
@@ -107,8 +128,12 @@ fn rebuild_egress(
     http_egress: &Arc<ArcSwap<EgressPlan>>,
     socks_egress: &Arc<ArcSwap<EgressPlan>>,
 ) -> Result<(), AturError> {
-    http_egress.store(Arc::new(EgressPlan::from_policy(&conf.http_proxy.policy)?));
-    socks_egress.store(Arc::new(EgressPlan::from_policy(&conf.socks_proxy.policy)?));
+    let mut http = EgressPlan::from_policy(&conf.http_proxy.policy)?;
+    let mut socks = EgressPlan::from_policy(&conf.socks_proxy.policy)?;
+    http.detector_active = conf.detector.enabled;
+    socks.detector_active = conf.detector.enabled;
+    http_egress.store(Arc::new(http));
+    socks_egress.store(Arc::new(socks));
     Ok(())
 }
 
@@ -147,6 +172,7 @@ async fn tokio_main(cli: ServeArgs) -> Result<(), AturError> {
         let http_bg = Arc::clone(&http_egress);
         let socks_bg = Arc::clone(&socks_egress);
         AturConf::load_hot_reload(&path, overrides, move |c| {
+            detector_runtime::reload_from_config(&c.detector);
             if let Err(e) = rebuild_egress(c, &http_bg, &socks_bg) {
                 tracing::warn!(error = %e, "egress plan rebuild failed on reload");
             }
@@ -160,6 +186,10 @@ async fn tokio_main(cli: ServeArgs) -> Result<(), AturError> {
         }
         Arc::new(ArcSwap::from_pointee(loaded))
     };
+    {
+        let snap = conf.load();
+        detector_runtime::install_global(detector_runtime::init_detector(&snap.detector));
+    }
     rebuild_egress(&conf.load(), &http_egress, &socks_egress)?;
 
     {

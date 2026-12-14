@@ -1,0 +1,2 @@
+# Curated starter — expand via pack overlays / feeds.
+# (intentionally sparse in stub)

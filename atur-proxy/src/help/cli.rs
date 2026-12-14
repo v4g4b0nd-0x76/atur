@@ -10,6 +10,7 @@ use clap_complete::{Shell, generate};
 
 use crate::AturError;
 use crate::help::config::{ConfOverrides, UpstreamProxyKind};
+use crate::help::detector_cmd::DetectorCli;
 use crate::help::sysproxy::SysproxyCli;
 
 pub fn header() -> Style {
@@ -259,6 +260,8 @@ pub enum Command {
     Sysproxy(SysproxyCli),
     /// Generate or print a commented sample config
     Config(ConfigCli),
+    /// Detector pack update / explain / browser companion
+    Detector(DetectorCli),
     /// Print shell tab-completion script (bash/zsh/fish/…)
     Completions {
         /// Shell to generate completions for
@@ -379,6 +382,18 @@ pub struct ServeArgs {
     /// Log level
     #[arg(long, value_enum, default_value_t = LogLevel::Info)]
     pub log: LogLevel,
+
+    /// Enable atur-detector host firewall (categories / homograph / typosquat)
+    #[arg(long)]
+    pub detector: bool,
+
+    /// Local detector pack directory (skips GitHub feed)
+    #[arg(long, value_name = "DIR")]
+    pub detector_assets: Option<PathBuf>,
+
+    /// Enable detector category (repeatable), e.g. malware,ads_trackers,phishing
+    #[arg(long = "block-category", value_name = "CAT")]
+    pub block_categories: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -417,6 +432,15 @@ impl ServeArgs {
             upstream_disabled: self.no_upstream,
             no_http: self.no_http,
             no_socks: self.no_socks,
+            detector_enabled: self.detector.then_some(true),
+            detector_assets: self
+                .detector_assets
+                .as_ref()
+                .map(|p| p.display().to_string()),
+            block_categories: (!self.block_categories.is_empty())
+                .then(|| self.block_categories.clone()),
+            homograph: None,
+            typosquat: None,
         }
     }
 }

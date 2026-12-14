@@ -7,9 +7,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
+use atur_detector::{Action as DetAction, Detector, EvaluateInput};
+use tracing::debug;
 
 use crate::AturError;
 use crate::help::config::{AturConf, ProxyPolicyConf};
+use crate::help::detector_runtime;
 use crate::net::proxy::try_parse_http_request;
 
 /// Packed `[offset:u32][len:u32]` into `RequestContext::head`.
@@ -209,15 +212,64 @@ pub struct Policy;
 impl Policy {
     pub fn evaluate(ctx: &RequestContext, conf: &Arc<ArcSwap<AturConf>>) -> Action {
         let snap = conf.load();
-        Self::evaluate_with_policy(ctx, &snap.http_proxy.policy)
+        let det = detector_runtime::global();
+        let guard = det.load();
+        Self::evaluate_with_policy_and_detector(
+            ctx,
+            &snap.http_proxy.policy,
+            guard.as_ref().as_ref().map(|d| d.as_ref()),
+        )
     }
 
     pub fn evaluate_with_policy(ctx: &RequestContext, policy: &ProxyPolicyConf) -> Action {
+        Self::evaluate_with_policy_and_detector(ctx, policy, None)
+    }
+
+    pub fn evaluate_with_policy_and_detector(
+        ctx: &RequestContext,
+        policy: &ProxyPolicyConf,
+        detector: Option<&Detector>,
+    ) -> Action {
         if !Self::host_permitted(ctx.host(), policy) {
             return Action::Deny {
                 status: 403,
                 body: b"Forbidden\n",
             };
+        }
+
+        if let Some(det) = detector {
+            if det.enabled() {
+                let verdict = det.evaluate(EvaluateInput {
+                    host: ctx.host(),
+                    path: None,
+                    url: None,
+                });
+                match verdict.action {
+                    DetAction::Deny => {
+                        debug!(
+                            host = %ctx.host(),
+                            explain = %verdict.explain(),
+                            "detector deny"
+                        );
+                        return Action::Deny {
+                            status: 403,
+                            body: b"Forbidden by detector\n",
+                        };
+                    }
+                    DetAction::Spoof { to } => {
+                        debug!(host = %ctx.host(), %to, "detector spoof");
+                        // HTTP: emit a simple redirect page; SOCKS maps via host_verdict.
+                        let body = format!("Blocked / spoofed to {to}\n").into_bytes();
+                        let head = format!(
+                            "HTTP/1.1 302 Found\r\nLocation: https://{to}/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes();
+                        return Action::LocalResponse { head, body };
+                    }
+                    DetAction::Allow => {}
+                }
+            }
         }
 
         Action::Allow {
@@ -230,6 +282,29 @@ impl Policy {
     #[inline]
     pub fn host_permitted(host: &str, policy: &ProxyPolicyConf) -> bool {
         !host_denied(host, policy) && host_allowed(host, policy)
+    }
+
+    /// Combined ACL + detector check for SOCKS (and callers without RequestContext).
+    pub fn host_allowed_by_detector(
+        host: &str,
+        policy: &ProxyPolicyConf,
+        detector: Option<&Detector>,
+    ) -> bool {
+        if !Self::host_permitted(host, policy) {
+            return false;
+        }
+        let Some(det) = detector else {
+            return true;
+        };
+        if !det.enabled() {
+            return true;
+        }
+        let v = det.evaluate(EvaluateInput {
+            host,
+            path: None,
+            url: None,
+        });
+        !matches!(v.action, DetAction::Deny)
     }
 }
 
@@ -349,5 +424,23 @@ mod tests {
             Policy::evaluate_with_policy(&ctx, &policy),
             Action::Deny { .. }
         ));
+    }
+
+    #[test]
+    fn detector_denies_homograph() {
+        use atur_detector::{AssetPack, Detector, DetectorConfig};
+        let cfg = DetectorConfig {
+            enabled: true,
+            categories: vec!["phishing".into()],
+            ..DetectorConfig::default()
+        };
+        let det = Detector::new(cfg, AssetPack::empty_stub());
+        let ctx = ctx_for("аmazon.com");
+        let action = Policy::evaluate_with_policy_and_detector(
+            &ctx,
+            &ProxyPolicyConf::default(),
+            Some(&det),
+        );
+        assert!(matches!(action, Action::Deny { .. }));
     }
 }

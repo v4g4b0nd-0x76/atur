@@ -1,0 +1,8 @@
+{
+  "_atur": {
+    "filterSubscribe": "{{SUBSCRIBE_URL}}",
+    "localFilter": "{{FILTER_PATH}}",
+    "note": "Install uBlock Origin, then subscribe to the filterSubscribe URL. Chrome will not silently load arbitrary extensions."
+  },
+  "ExtensionSettings": {}
+}

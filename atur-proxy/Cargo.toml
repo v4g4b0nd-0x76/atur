@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+atur-detector = { path = "../atur-detector" }
 tokio = { version = "1.52.3", default-features = false, features = [
     "rt",
     "process",

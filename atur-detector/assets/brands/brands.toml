@@ -1,0 +1,42 @@
+# Curated brand watchlist for UTS #39-style homograph / typosquat detection.
+# Extend freely; pack builder copies this into published packs.
+
+[[brand]]
+name = "amazon"
+domains = ["amazon.com", "amazon.co.uk", "amazon.de", "amazon.co.jp"]
+
+[[brand]]
+name = "paypal"
+domains = ["paypal.com", "paypal.me"]
+
+[[brand]]
+name = "google"
+domains = ["google.com", "google.co.uk", "gmail.com", "youtube.com"]
+
+[[brand]]
+name = "apple"
+domains = ["apple.com", "icloud.com", "appleid.apple.com"]
+
+[[brand]]
+name = "microsoft"
+domains = ["microsoft.com", "live.com", "office.com", "outlook.com"]
+
+[[brand]]
+name = "meta"
+domains = ["meta.com", "facebook.com", "instagram.com", "whatsapp.com"]
+
+[[brand]]
+name = "netflix"
+domains = ["netflix.com"]
+
+[[brand]]
+name = "github"
+domains = ["github.com", "githubusercontent.com"]
+
+[[brand]]
+name = "bankofamerica"
+domains = ["bankofamerica.com"]
+
+[[brand]]
+name = "chase"
+domains = ["chase.com"]

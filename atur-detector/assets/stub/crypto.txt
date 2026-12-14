@@ -1,0 +1,4 @@
+# Cryptominer / mining pool domains (starter).
+coinhive.com
+coin-hive.com
+crypto-loot.com

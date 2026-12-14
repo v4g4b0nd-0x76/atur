@@ -1,0 +1,3 @@
+# Placeholder phishing hosts (expand via daily pack).
+paypal-secure-login.tk
+appleid-verify.ml

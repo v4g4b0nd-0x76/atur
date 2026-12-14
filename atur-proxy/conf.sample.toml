@@ -80,3 +80,27 @@ deny_hosts = []
 # enabled = true
 # kind = "socks5"
 # addr = "127.0.0.1:9050"
+
+# -----------------------------------------------------------------------------
+# Detector (ROBERT-style categories + homograph / typosquat)
+# CLI: --detector --block-category malware --detector-assets /path
+#      atur-proxy detector update|status|explain HOST
+#      atur-proxy detector browser install|uninstall|status
+# -----------------------------------------------------------------------------
+[detector]
+enabled = false
+categories = ["malware", "ads_trackers", "phishing"]
+homograph = true
+typosquat = true
+auto_update = true
+update_interval_hours = 24
+# feed_url = "https://github.com/v4g4b0nd-0x76/atur/releases/download/detector-latest"
+# asset_dir = "/var/lib/atur/detector-pack"
+# custom_dir = "~/.config/atur/detector/custom"
+on_error = "allow"
+
+[detector.browser]
+auto_install = false
+open_subscribe = true
+userscripts = true
+managed_policy = true

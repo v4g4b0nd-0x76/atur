@@ -1,0 +1,92 @@
+name: detector-assets
+
+on:
+  schedule:
+    - cron: "20 3 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: detector-assets
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: detector-assets
+
+      - name: Build pack
+        id: pack
+        run: |
+          set -euo pipefail
+          VERSION="$(date -u +%Y-%m-%d).${GITHUB_RUN_NUMBER}"
+          WORK="${RUNNER_TEMP}/detector-work"
+          mkdir -p "${WORK}/pack"
+          cargo run -p atur-detector --features pack --bin pack-assets -- \
+            --assets atur-detector/assets \
+            --out "${WORK}/pack" \
+            --version "${VERSION}"
+          TARBALL="${WORK}/atur-detector-pack.tar.gz"
+          test -f "${TARBALL}"
+          SHA="$(sha256sum "${TARBALL}" | awk '{print $1}')"
+          PUB="${RUNNER_TEMP}/publish"
+          mkdir -p "${PUB}/browser/filters"
+          cp "${TARBALL}" "${PUB}/atur-detector-pack.tar.gz"
+          echo "${SHA}  atur-detector-pack.tar.gz" > "${PUB}/atur-detector-pack.tar.gz.sha256"
+          python3 - "${WORK}/pack/manifest.json" "${PUB}/manifest.json" "${SHA}" "${PUB}/atur-detector-pack.tar.gz" <<'PY'
+          import json, sys, os
+          src, dst, sha, tar = sys.argv[1:5]
+          with open(src) as f:
+              m = json.load(f)
+          m["sha256"] = sha
+          m["size"] = os.path.getsize(tar)
+          m["url"] = "https://github.com/v4g4b0nd-0x76/atur/releases/download/detector-latest/atur-detector-pack.tar.gz"
+          with open(dst, "w") as f:
+              json.dump(m, f, indent=2)
+              f.write("\n")
+          print("pack_version=", m.get("pack_version"))
+          PY
+          if [[ -f "${WORK}/pack/browser/filters/atur-ads.txt" ]]; then
+            cp "${WORK}/pack/browser/filters/atur-ads.txt" "${PUB}/browser/filters/atur-ads.txt"
+          else
+            cp atur-detector/assets/browser/filters/atur-ads.txt "${PUB}/browser/filters/atur-ads.txt"
+          fi
+          {
+            echo "pub=${PUB}"
+            echo "version=${VERSION}"
+          } >> "$GITHUB_OUTPUT"
+          echo "### Detector pack" >> "$GITHUB_STEP_SUMMARY"
+          echo "- version: \`${VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- sha256: \`${SHA}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish rolling detector-latest
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: detector-latest
+          name: detector-latest
+          prerelease: true
+          make_latest: false
+          body: |
+            Rolling detector asset pack (auto-updated daily).
+            Not a binary release — see `v*` tags for atur-proxy builds.
+          files: |
+            ${{ steps.pack.outputs.pub }}/manifest.json
+            ${{ steps.pack.outputs.pub }}/atur-detector-pack.tar.gz
+            ${{ steps.pack.outputs.pub }}/atur-detector-pack.tar.gz.sha256
+            ${{ steps.pack.outputs.pub }}/browser/filters/atur-ads.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

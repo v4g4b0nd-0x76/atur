@@ -1,0 +1,23 @@
+# Upstream list sources for the daily pack builder.
+# CI fetches each URL, normalizes domains, maps into Category, then applies overlays/.
+
+[[source]]
+name = "stevenblack-hosts"
+url = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+license = "MIT"
+category = "ads_trackers"
+format = "hosts"
+
+[[source]]
+name = "hagezi-pro-mini"
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.mini.txt"
+license = "GPL-3.0"
+category = "ads_trackers"
+format = "domains"
+
+[[source]]
+name = "urlhaus-recent"
+url = "https://urlhaus.abuse.ch/downloads/hostfile/"
+license = "CC0"
+category = "malware"
+format = "hosts"

@@ -44,8 +44,7 @@ async fn main() {
     let origin_addr = origin.local_addr().unwrap();
     tokio::spawn(origin_echo(origin));
 
-    let probe = bind_tcp_listener("127.0.0.1:0".parse().unwrap(), "socks bench")
-        .expect("probe");
+    let probe = bind_tcp_listener("127.0.0.1:0".parse().unwrap(), "socks bench").expect("probe");
     let proxy_port = probe.local_addr().unwrap().as_socket().unwrap().port();
     drop(probe);
 

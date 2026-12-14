@@ -1,0 +1,22 @@
+! Title: atur-ads
+! Description: Network + scriptlet rules for atur-detector browser companion (YouTube/Spotify/trackers)
+! Homepage: https://github.com/v4g4b0nd-0x76/atur
+! Expires: 1 day
+
+! --- Third-party trackers (network) ---
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||google-analytics.com^
+||scorecardresearch.com^
+||adeventtracker.spotify.com^
+
+! --- YouTube ad scheduling (scriptlets; requires uBO/AdGuard) ---
+youtube.com##+js(json-prune, adPlacements playerAds adSlots ades)
+www.youtube.com##+js(json-prune, adPlacements playerAds adSlots ades)
+m.youtube.com##+js(json-prune, adPlacements playerAds adSlots ades)
+youtube.com##+js(set, ytInitialPlayerResponse.adPlacements, undefined)
+www.youtube.com##+js(set, ytInitialPlayerResponse.adPlacements, undefined)
+
+! --- Spotify web telemetry (safe hosts; do not block audio CDNs) ---
+||spclient.wg.spotify.com^$domain=open.spotify.com

@@ -127,6 +127,27 @@ flowchart TD
 - `outbound_interface` — bind outbound sockets to a NIC (resolved at config load/reload; Linux `SO_BINDTODEVICE`, macOS `IP_BOUND_IF`)
 - `upstream_proxy` — optional parent HTTP or SOCKS5 hop (`client → atur → parent → dest`)
 
+## Detector (`atur-detector`)
+
+ROBERT-style host firewall on the HTTP/SOCKS policy path: category lists, UTS #39-style
+homograph / brand spoof detection, typosquat heuristics, and a daily GitHub asset pack.
+
+```bash
+atur-proxy --detector --block-category malware --block-category ads_trackers
+atur-proxy detector update
+atur-proxy detector status
+atur-proxy detector explain аmazon.com
+atur-proxy detector browser install    # uBO filter + userscripts
+```
+
+Config: `[detector]` in `atur.toml` (see `conf.sample.toml`). Pack feed (rolling):
+
+`https://github.com/v4g4b0nd-0x76/atur/releases/download/detector-latest/`
+
+**Limits:** domain blocks stop third-party ads/trackers; same-origin YouTube/Spotify player
+ads need the browser companion (L1) or optional Phase 3 MITM — see
+`atur-detector/docs/streaming-ads.md` and `streaming-mitm-design.md`.
+
 ```mermaid
 flowchart LR
   Client --> Atur

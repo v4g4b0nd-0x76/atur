@@ -2035,9 +2035,7 @@ async fn load_listen(config: Option<&std::path::Path>) -> Result<Option<String>,
                 soft
             } else {
                 // No config file: same built-in listen as `atur-proxy serve`.
-                return Ok(Some(
-                    crate::help::config::DEFAULT_HTTP_LISTEN.to_owned(),
-                ));
+                return Ok(Some(crate::help::config::DEFAULT_HTTP_LISTEN.to_owned()));
             }
         }
     };

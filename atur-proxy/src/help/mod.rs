@@ -1,6 +1,8 @@
 pub mod cli;
 pub mod config;
 pub mod daemon;
+pub mod detector_cmd;
+pub mod detector_runtime;
 pub mod logger;
 pub mod shutdown;
 pub mod sysproxy;

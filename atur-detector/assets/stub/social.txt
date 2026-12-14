@@ -1,0 +1,5 @@
+# Optional social category seeds (empty-ish; enable deliberately).
+# facebook.com
+# twitter.com
+# x.com
+# tiktok.com

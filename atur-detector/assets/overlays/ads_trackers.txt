@@ -1,0 +1,6 @@
+# Project overlays applied after upstream fetch (!prefix = remove).
+# Never block media CDNs that break YouTube/Spotify playback:
+!googlevideo.com
+!ytimg.com
+!akamaized.net
+!scdn.co

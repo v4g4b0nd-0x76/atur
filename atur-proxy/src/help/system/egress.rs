@@ -24,6 +24,8 @@ pub struct EgressPlan {
     pub parent: Option<ParentProxy>,
     /// When false, request path skips ACL policy evaluation (no host rules configured).
     pub acl_active: bool,
+    /// When true, policy path also runs atur-detector (even if ACL lists are empty).
+    pub detector_active: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +39,7 @@ impl EgressPlan {
     pub fn from_policy(policy: &ProxyPolicyConf) -> Result<Self, AturError> {
         let mut plan = Self {
             acl_active: policy.has_host_rules(),
+            detector_active: false,
             ..Self::default()
         };
 

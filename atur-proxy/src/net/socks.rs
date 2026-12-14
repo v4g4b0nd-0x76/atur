@@ -71,7 +71,9 @@ async fn socks5_handshake_and_tunnel(
         .map_err(|e| AturError::io(format!("socks5 methods: {e}")))?;
     if !methods[..nmethods].contains(&0x00) {
         let _ = client.write_all(&[VER, 0xFF]).await;
-        return Err(AturError::io("socks5 client requires auth (only no-auth supported)"));
+        return Err(AturError::io(
+            "socks5 client requires auth (only no-auth supported)",
+        ));
     }
     client
         .write_all(&[VER, 0x00])
@@ -89,10 +91,7 @@ async fn socks5_handshake_and_tunnel(
     }
     if req[1] != CMD_CONNECT {
         write_reply(client, REP_CMD, SocketAddr::from(([0, 0, 0, 0], 0))).await?;
-        return Err(AturError::io(format!(
-            "socks5 unsupported cmd {}",
-            req[1]
-        )));
+        return Err(AturError::io(format!("socks5 unsupported cmd {}", req[1])));
     }
 
     let (host, port) = match req[3] {
@@ -107,10 +106,7 @@ async fn socks5_handshake_and_tunnel(
                 .read_exact(&mut p)
                 .await
                 .map_err(|e| AturError::io(format!("socks5 port: {e}")))?;
-            (
-                Ipv4Addr::from(raw).to_string(),
-                u16::from_be_bytes(p),
-            )
+            (Ipv4Addr::from(raw).to_string(), u16::from_be_bytes(p))
         }
         ATYP_V6 => {
             let mut raw = [0u8; 16];
@@ -123,10 +119,7 @@ async fn socks5_handshake_and_tunnel(
                 .read_exact(&mut p)
                 .await
                 .map_err(|e| AturError::io(format!("socks5 port: {e}")))?;
-            (
-                Ipv6Addr::from(raw).to_string(),
-                u16::from_be_bytes(p),
-            )
+            (Ipv6Addr::from(raw).to_string(), u16::from_be_bytes(p))
         }
         ATYP_DOMAIN => {
             let mut len = [0u8; 1];
@@ -162,9 +155,18 @@ async fn socks5_handshake_and_tunnel(
 
     let snap = conf.load();
     let plan = egress.load();
-    if plan.acl_active && !Policy::host_permitted(&host, &snap.socks_proxy.policy) {
-        write_reply(client, REP_NOT_ALLOWED, SocketAddr::from(([0, 0, 0, 0], 0))).await?;
-        return Err(AturError::io(format!("socks5 denied host `{host}`")));
+    if plan.acl_active || plan.detector_active {
+        let det = crate::help::detector_runtime::global();
+        let guard = det.load();
+        let ok = Policy::host_allowed_by_detector(
+            &host,
+            &snap.socks_proxy.policy,
+            guard.as_ref().as_ref().map(|d| d.as_ref()),
+        );
+        if !ok {
+            write_reply(client, REP_NOT_ALLOWED, SocketAddr::from(([0, 0, 0, 0], 0))).await?;
+            return Err(AturError::io(format!("socks5 denied host `{host}`")));
+        }
     }
 
     let upstream = match egress::open_to_destination(&plan, &host, port, true).await {
@@ -241,9 +243,13 @@ mod tests {
         let mut s = TcpStream::connect(proxy)
             .await
             .map_err(|e| AturError::io(e.to_string()))?;
-        s.write_all(&[0x05, 0x01, 0x00]).await.map_err(|e| AturError::io(e.to_string()))?;
+        s.write_all(&[0x05, 0x01, 0x00])
+            .await
+            .map_err(|e| AturError::io(e.to_string()))?;
         let mut m = [0u8; 2];
-        s.read_exact(&mut m).await.map_err(|e| AturError::io(e.to_string()))?;
+        s.read_exact(&mut m)
+            .await
+            .map_err(|e| AturError::io(e.to_string()))?;
         assert_eq!(m, [0x05, 0x00]);
 
         let ip = match dest {
@@ -253,9 +259,13 @@ mod tests {
         let mut req = vec![0x05, 0x01, 0x00, 0x01];
         req.extend_from_slice(&ip);
         req.extend_from_slice(&dest.port().to_be_bytes());
-        s.write_all(&req).await.map_err(|e| AturError::io(e.to_string()))?;
+        s.write_all(&req)
+            .await
+            .map_err(|e| AturError::io(e.to_string()))?;
         let mut rep = [0u8; 10];
-        s.read_exact(&mut rep).await.map_err(|e| AturError::io(e.to_string()))?;
+        s.read_exact(&mut rep)
+            .await
+            .map_err(|e| AturError::io(e.to_string()))?;
         assert_eq!(rep[0], 0x05);
         assert_eq!(rep[1], 0x00, "socks CONNECT failed rep={}", rep[1]);
         Ok(s)

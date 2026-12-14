@@ -1,0 +1,5 @@
+# Third-party streaming ad CDNs ONLY — never googlevideo / Spotify audio CDNs.
+# youtube.com same-origin ads are NOT blocked here (see docs/streaming-ads.md).
+pubads.g.doubleclick.net
+securepubads.g.doubleclick.net
+static.doubleclick.net

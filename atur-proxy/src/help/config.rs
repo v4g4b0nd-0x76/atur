@@ -41,9 +41,8 @@ pub fn write_sample_config(path: &Path, force: bool) -> Result<(), AturError> {
             })?;
         }
     }
-    std::fs::write(path, SAMPLE_CONFIG_TOML).map_err(|e| {
-        AturError::io(format!("could not write `{}`: {e}", path.display()))
-    })?;
+    std::fs::write(path, SAMPLE_CONFIG_TOML)
+        .map_err(|e| AturError::io(format!("could not write `{}`: {e}", path.display())))?;
     Ok(())
 }
 
@@ -53,6 +52,9 @@ pub struct AturConf {
     pub http_proxy: HttpProxyConf,
     #[serde(default)]
     pub socks_proxy: SocksProxyConf,
+    /// ROBERT-style host detector (categories, homograph, typosquat).
+    #[serde(default)]
+    pub detector: atur_detector::DetectorConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -200,6 +202,11 @@ pub struct ConfOverrides {
     pub upstream_disabled: bool,
     pub no_http: bool,
     pub no_socks: bool,
+    pub detector_enabled: Option<bool>,
+    pub detector_assets: Option<String>,
+    pub block_categories: Option<Vec<String>>,
+    pub homograph: Option<bool>,
+    pub typosquat: Option<bool>,
 }
 
 impl AturConf {
@@ -333,6 +340,21 @@ impl AturConf {
         if o.no_http {
             // Empty listen disables HTTP start in main.
             self.http_proxy.listen.clear();
+        }
+        if let Some(en) = o.detector_enabled {
+            self.detector.enabled = en;
+        }
+        if let Some(dir) = &o.detector_assets {
+            self.detector.asset_dir = Some(dir.clone());
+        }
+        if let Some(cats) = &o.block_categories {
+            self.detector.categories = cats.clone();
+        }
+        if let Some(h) = o.homograph {
+            self.detector.homograph = h;
+        }
+        if let Some(t) = o.typosquat {
+            self.detector.typosquat = t;
         }
     }
 
