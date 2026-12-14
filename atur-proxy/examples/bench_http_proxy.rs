@@ -8,13 +8,13 @@
 //! Default / `ACL=0` uses the no-rules fast path.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use atur_proxy::help::config::AturConf;
-use atur_proxy::net::egress::EgressPlan;
+use atur_proxy::help::system::EgressPlan;
 use atur_proxy::net::listen::start_http_proxy;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -45,8 +45,8 @@ async fn main() {
     let origin_addr = origin.local_addr().unwrap();
     tokio::spawn(origin_server(origin));
 
-    let probe = atur_proxy::net::listen::bind_http_listener("127.0.0.1:0".parse().unwrap())
-        .expect("probe");
+    let probe =
+        atur_proxy::net::listen::bind_http_listener("127.0.0.1:0".parse().unwrap()).expect("probe");
     let proxy_port = probe.local_addr().unwrap().as_socket().unwrap().port();
     drop(probe);
 
@@ -61,8 +61,8 @@ async fn main() {
     let plan = EgressPlan::from_policy(&atur.http_proxy.policy).expect("egress");
     let conf = Arc::new(ArcSwap::from_pointee(atur));
     let egress = Arc::new(ArcSwap::from_pointee(plan));
-    let workers =
-        start_http_proxy(Arc::clone(&conf), Arc::clone(&egress), cancel.clone()).expect("start proxy");
+    let workers = start_http_proxy(Arc::clone(&conf), Arc::clone(&egress), cancel.clone())
+        .expect("start proxy");
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let proxy_addr: SocketAddr = format!("127.0.0.1:{proxy_port}").parse().unwrap();
@@ -161,9 +161,7 @@ async fn origin_server(listener: TcpListener) {
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|i| i + 4)
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
 async fn client_loop(

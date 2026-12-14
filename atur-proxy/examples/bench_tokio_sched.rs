@@ -9,8 +9,8 @@
 //! - saturated yield throughput under many concurrent tasks
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Instant;
 
@@ -42,7 +42,9 @@ fn main() {
     println!("notes:");
     println!("- atur-proxy uses pinned current_thread per worker → no cross-worker steal");
     println!("- multi_thread migration_rate > 0 means the steal pool moved tasks");
-    println!("- compare ns/yield to ~13µs/req at 75k RPS (budget); if yield << that, not the ceiling");
+    println!(
+        "- compare ns/yield to ~13µs/req at 75k RPS (budget); if yield << that, not the ceiling"
+    );
 }
 
 fn run_current_thread(iters: u64, tasks: usize) {
@@ -78,13 +80,7 @@ fn run_multi_thread(workers: usize, iters: u64, tasks: usize) {
     });
 }
 
-fn print_block(
-    label: &str,
-    serial_ns: f64,
-    hop_ns: f64,
-    sat: SatResult,
-    mig: MigResult,
-) {
+fn print_block(label: &str, serial_ns: f64, hop_ns: f64, sat: SatResult, mig: MigResult) {
     println!("{label}:");
     println!("  serial_yield_ns:     {serial_ns:.1}");
     println!("  spawn_hop_ns:        {hop_ns:.1}");

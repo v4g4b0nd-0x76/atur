@@ -11,8 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::info;
 
-use crate::help::config::{ProxyPolicyConf, UpstreamProxyKind};
 use crate::AturError;
+use crate::help::config::{ProxyPolicyConf, UpstreamProxyKind};
 
 /// Pre-resolved outbound plan (built when config loads / reloads).
 #[derive(Debug, Clone, Default)]
@@ -95,9 +95,9 @@ fn resolve_one(addr: &str) -> Result<SocketAddr, AturError> {
     if let Ok(sa) = addr.parse::<SocketAddr>() {
         return Ok(sa);
     }
-    let mut iter = addr.to_socket_addrs().map_err(|e| {
-        AturError::config(format!("failed to resolve `{addr}`: {e}"))
-    })?;
+    let mut iter = addr
+        .to_socket_addrs()
+        .map_err(|e| AturError::config(format!("failed to resolve `{addr}`: {e}")))?;
     iter.next()
         .ok_or_else(|| AturError::config(format!("no addresses for `{addr}`")))
 }
@@ -194,9 +194,10 @@ pub async fn connect_with_egress(
     // Bind-before-connect on a blocking socket2 fd, then hand to Tokio.
     // Runs in spawn_blocking so we don't stall the current_thread runtime on connect.
     let iface = plan.iface.clone();
-    let stream = tokio::task::spawn_blocking(move || bind_and_connect(addr, bind_ip, iface.as_deref()))
-        .await
-        .map_err(|e| AturError::io(format!("connect task join failed: {e}")))??;
+    let stream =
+        tokio::task::spawn_blocking(move || bind_and_connect(addr, bind_ip, iface.as_deref()))
+            .await
+            .map_err(|e| AturError::io(format!("connect task join failed: {e}")))??;
 
     let _ = stream.set_nodelay(true);
     Ok(stream)
@@ -212,22 +213,19 @@ fn bind_and_connect(
     } else {
         Domain::IPV6
     };
-    let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP)).map_err(|e| {
-        AturError::io(format!("socket create failed: {e}"))
-    })?;
+    let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))
+        .map_err(|e| AturError::io(format!("socket create failed: {e}")))?;
 
     let _ = crate::net::socket_opts::tune_stream_socket(&socket);
 
     if let Some(ip) = bind_ip {
         let local = SocketAddr::new(ip, 0);
-        socket
-            .bind(&SockAddr::from(local))
-            .map_err(|e| {
-                AturError::io_with_hint(
-                    format!("bind to {local} (iface outbound) failed: {e}"),
-                    "ensure the interface address is still assigned",
-                )
-            })?;
+        socket.bind(&SockAddr::from(local)).map_err(|e| {
+            AturError::io_with_hint(
+                format!("bind to {local} (iface outbound) failed: {e}"),
+                "ensure the interface address is still assigned",
+            )
+        })?;
     }
 
     if let Some(name) = iface {
@@ -239,9 +237,9 @@ fn bind_and_connect(
         }
     }
 
-    socket.set_nonblocking(true).map_err(|e| {
-        AturError::io(format!("set_nonblocking failed: {e}"))
-    })?;
+    socket
+        .set_nonblocking(true)
+        .map_err(|e| AturError::io(format!("set_nonblocking failed: {e}")))?;
 
     match socket.connect(&SockAddr::from(addr)) {
         Ok(()) => {}
@@ -277,9 +275,8 @@ fn bind_socket_to_iface(socket: &Socket, iface: &str, is_v4: bool) -> Result<(),
 fn bind_to_device_linux(socket: &Socket, iface: &str) -> Result<(), AturError> {
     use std::os::fd::AsFd;
     let fd = socket.as_fd().as_raw_fd();
-    let name = std::ffi::CString::new(iface).map_err(|_| {
-        AturError::config(format!("interface name `{iface}` contains NUL"))
-    })?;
+    let name = std::ffi::CString::new(iface)
+        .map_err(|_| AturError::config(format!("interface name `{iface}` contains NUL")))?;
     let rc = unsafe {
         libc::setsockopt(
             fd,
@@ -307,9 +304,8 @@ fn bind_to_iface_macos(socket: &Socket, iface: &str, is_v4: bool) -> Result<(), 
     use std::ffi::CString;
     use std::os::fd::AsFd;
 
-    let cname = CString::new(iface).map_err(|_| {
-        AturError::config(format!("interface name `{iface}` contains NUL"))
-    })?;
+    let cname = CString::new(iface)
+        .map_err(|_| AturError::config(format!("interface name `{iface}` contains NUL")))?;
     let ifindex = unsafe { libc::if_nametoindex(cname.as_ptr()) };
     if ifindex == 0 {
         return Err(AturError::io_with_hint(
@@ -488,30 +484,32 @@ async fn socks5_connect(stream: &mut TcpStream, host: &str, port: u16) -> Result
     match hdr[3] {
         0x01 => {
             let mut skip = [0u8; 4 + 2];
-            stream.read_exact(&mut skip).await.map_err(|e| {
-                AturError::io(format!("socks5 reply addr read failed: {e}"))
-            })?;
+            stream
+                .read_exact(&mut skip)
+                .await
+                .map_err(|e| AturError::io(format!("socks5 reply addr read failed: {e}")))?;
         }
         0x04 => {
             let mut skip = [0u8; 16 + 2];
-            stream.read_exact(&mut skip).await.map_err(|e| {
-                AturError::io(format!("socks5 reply addr read failed: {e}"))
-            })?;
+            stream
+                .read_exact(&mut skip)
+                .await
+                .map_err(|e| AturError::io(format!("socks5 reply addr read failed: {e}")))?;
         }
         0x03 => {
             let mut len = [0u8; 1];
-            stream.read_exact(&mut len).await.map_err(|e| {
-                AturError::io(format!("socks5 reply addr read failed: {e}"))
-            })?;
+            stream
+                .read_exact(&mut len)
+                .await
+                .map_err(|e| AturError::io(format!("socks5 reply addr read failed: {e}")))?;
             let mut skip = vec![0u8; len[0] as usize + 2];
-            stream.read_exact(&mut skip).await.map_err(|e| {
-                AturError::io(format!("socks5 reply addr read failed: {e}"))
-            })?;
+            stream
+                .read_exact(&mut skip)
+                .await
+                .map_err(|e| AturError::io(format!("socks5 reply addr read failed: {e}")))?;
         }
         other => {
-            return Err(AturError::io(format!(
-                "socks5 unexpected atyp={other}"
-            )));
+            return Err(AturError::io(format!("socks5 unexpected atyp={other}")));
         }
     }
     Ok(())

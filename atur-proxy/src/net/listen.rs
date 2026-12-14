@@ -15,12 +15,12 @@ use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
-use crate::help::config::{resolve_worker_count, AturConf};
-use crate::net::egress::EgressPlan;
-use crate::net::proxy::{handle_proxy_stream_pooled, UpstreamPool};
-use crate::net::runtime::{core_for_worker, spawn_pinned_current_thread};
-use crate::net::socket_opts;
 use crate::AturError;
+use crate::help::config::{AturConf, resolve_worker_count};
+use crate::help::system::egress::EgressPlan;
+use crate::help::system::runtime::{core_for_worker, spawn_pinned_current_thread};
+use crate::net::proxy::{UpstreamPool, handle_proxy_stream_pooled};
+use crate::net::socket_opts;
 
 /// Owns worker threads for the HTTP proxy dataplane.
 pub struct HttpProxyWorkers {
@@ -50,29 +50,27 @@ pub fn bind_http_listener(addr: SocketAddr) -> Result<Socket, AturError> {
         )
     })?;
 
-    socket.set_reuse_address(true).map_err(|e| {
-        AturError::io(format!("failed to set SO_REUSEADDR on {addr}: {e}"))
-    })?;
+    socket
+        .set_reuse_address(true)
+        .map_err(|e| AturError::io(format!("failed to set SO_REUSEADDR on {addr}: {e}")))?;
 
     socket_opts::tune_listen_socket(&socket)?;
 
-    socket.set_nonblocking(true).map_err(|e| {
-        AturError::io(format!("failed to set O_NONBLOCK on {addr}: {e}"))
-    })?;
-
     socket
-        .bind(&SockAddr::from(addr))
-        .map_err(|e| {
-            AturError::io_with_hint(
-                format!("failed to bind HTTP proxy on {addr}: {e}"),
-                "choose a free port or run with privileges for low ports",
-            )
-        })?;
+        .set_nonblocking(true)
+        .map_err(|e| AturError::io(format!("failed to set O_NONBLOCK on {addr}: {e}")))?;
+
+    socket.bind(&SockAddr::from(addr)).map_err(|e| {
+        AturError::io_with_hint(
+            format!("failed to bind HTTP proxy on {addr}: {e}"),
+            "choose a free port or run with privileges for low ports",
+        )
+    })?;
 
     // Larger backlog on multi-worker + keep-alive client bursts.
-    socket.listen(2048).map_err(|e| {
-        AturError::io(format!("failed to listen on {addr}: {e}"))
-    })?;
+    socket
+        .listen(2048)
+        .map_err(|e| AturError::io(format!("failed to listen on {addr}: {e}")))?;
 
     Ok(socket)
 }
@@ -86,7 +84,10 @@ pub fn start_http_proxy(
     let snap = conf.load();
     let addr: SocketAddr = snap.http_proxy.listen.parse().map_err(|e| {
         AturError::config_with_hint(
-            format!("invalid http_proxy.listen `{}`: {e}", snap.http_proxy.listen),
+            format!(
+                "invalid http_proxy.listen `{}`: {e}",
+                snap.http_proxy.listen
+            ),
             "use an address like `0.0.0.0:8080`",
         )
     })?;

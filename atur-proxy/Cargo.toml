@@ -53,7 +53,11 @@ clap = { version = "4", default-features = false, features = [
     "usage",
     "error-context",
     "cargo",
+    "color",
+    "wrap_help",
+    "suggestions",
 ] }
+clap_complete = "4"
 tokio-util = "0.7.20"
 anstyle = "1"
 anstream = "0.6"

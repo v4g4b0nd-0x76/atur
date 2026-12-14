@@ -1,3 +1,6 @@
+# Optional — `atur-proxy` runs with the same defaults if this file is omitted.
+# CLI flags (--listen, --workers, …) override values below.
+
 [http_proxy]
 listen = "0.0.0.0:8080"
 # Numeric worker count (default: 1). Each worker is a pinned current_thread runtime.

@@ -1,10 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use file_rotate::{
-    compression::Compression, suffix::AppendCount, ContentLimit, FileRotate,
-};
+use file_rotate::{ContentLimit, FileRotate, compression::Compression, suffix::AppendCount};
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 pub const LOG_DIR: &str = "logs";
 pub const LOG_FILE: &str = "atur-proxy.log";

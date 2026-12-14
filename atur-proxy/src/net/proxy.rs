@@ -11,10 +11,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::TcpStream;
 use tracing::{debug, warn};
 
-use crate::help::config::AturConf;
-use crate::net::egress::{self, EgressPlan};
-use crate::net::policy::{Action, BodyMode, Policy, RequestContext, UpstreamTarget};
 use crate::AturError;
+use crate::help::config::AturConf;
+use crate::help::system::egress::{self, EgressPlan};
+use crate::net::policy::{Action, BodyMode, Policy, RequestContext, UpstreamTarget};
 
 const MAX_HEAD: usize = 64 * 1024;
 const READ_CHUNK: usize = 2048;
@@ -160,13 +160,13 @@ fn http_keepalive(version: &str, connection: Option<&str>) -> bool {
 }
 
 fn header_token_has(value: &str, token: &str) -> bool {
-    value.split(',').any(|p| p.trim().eq_ignore_ascii_case(token))
+    value
+        .split(',')
+        .any(|p| p.trim().eq_ignore_ascii_case(token))
 }
 
 pub fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|i| i + 4)
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
 fn parse_absolute_uri(target: &str) -> Result<Option<(&str, u16)>, AturError> {
@@ -400,8 +400,7 @@ async fn execute_action(
         Action::Deny { status, body } => {
             write_local_status(client, &ctx, status, body).await?;
             // Drop unread body by closing if present; otherwise honor keepalive.
-            let buffered =
-                ctx.head.len().saturating_sub(ctx.header_end_usize()) as u64;
+            let buffered = ctx.head.len().saturating_sub(ctx.header_end_usize()) as u64;
             let unread_body = ctx.content_length().unwrap_or(0) > buffered;
             if unread_body {
                 return Ok(ClientDisposition::Close);
@@ -796,7 +795,8 @@ mod tests {
 
     #[test]
     fn parse_connection_close() {
-        let raw = b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
+        let raw =
+            b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
         let meta = try_parse_http_request(raw).unwrap().unwrap();
         assert!(!meta.keepalive);
     }
@@ -811,11 +811,7 @@ mod tests {
     #[test]
     fn rewrite_forces_upstream_keepalive() {
         let raw = b"GET http://example.com/a HTTP/1.1\r\nHost: example.com\r\nProxy-Connection: keep-alive\r\nConnection: close\r\n\r\n";
-        let ctx = RequestContext::from_head(
-            raw.to_vec(),
-            "127.0.0.1:1".parse().unwrap(),
-        )
-        .unwrap();
+        let ctx = RequestContext::from_head(raw.to_vec(), "127.0.0.1:1".parse().unwrap()).unwrap();
         let out = rewrite_request_head(&ctx, false).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.starts_with("GET /a HTTP/1.1\r\n"));
@@ -828,15 +824,14 @@ mod tests {
         // Header + body arrived in one read; body must ride along in the rewrite
         // (forward_request_body only reads the remainder from the socket).
         let raw = b"POST http://example.com/a HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\nhello";
-        let ctx = RequestContext::from_head(
-            raw.to_vec(),
-            "127.0.0.1:1".parse().unwrap(),
-        )
-        .unwrap();
+        let ctx = RequestContext::from_head(raw.to_vec(), "127.0.0.1:1".parse().unwrap()).unwrap();
         assert_eq!(ctx.content_length(), Some(5));
         assert!(ctx.head.len() > ctx.header_end_usize());
         let out = rewrite_request_head(&ctx, false).unwrap();
-        assert!(out.ends_with(b"hello"), "buffered body must be in rewritten request");
+        assert!(
+            out.ends_with(b"hello"),
+            "buffered body must be in rewritten request"
+        );
         let already = (ctx.head.len() - ctx.header_end_usize()) as u64;
         assert_eq!(already, 5);
     }
@@ -844,11 +839,7 @@ mod tests {
     #[test]
     fn rewrite_absolute_form_for_http_parent() {
         let raw = b"GET http://example.com/a HTTP/1.1\r\nHost: example.com\r\n\r\n";
-        let ctx = RequestContext::from_head(
-            raw.to_vec(),
-            "127.0.0.1:1".parse().unwrap(),
-        )
-        .unwrap();
+        let ctx = RequestContext::from_head(raw.to_vec(), "127.0.0.1:1".parse().unwrap()).unwrap();
         let out = rewrite_request_head(&ctx, true).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.starts_with("GET http://example.com/a HTTP/1.1\r\n"));

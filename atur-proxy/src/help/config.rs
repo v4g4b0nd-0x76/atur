@@ -11,15 +11,21 @@ use crate::AturError;
 const DEFAULT_CONFIG_PATH: &str = "atur.toml";
 const RELOAD_INTERVAL: Duration = Duration::from_secs(2);
 
+pub const DEFAULT_HTTP_LISTEN: &str = "0.0.0.0:8080";
+pub const DEFAULT_SOCKS_LISTEN: &str = "0.0.0.0:1080";
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct AturConf {
+    #[serde(default)]
     pub http_proxy: HttpProxyConf,
+    #[serde(default)]
     pub socks_proxy: SocksProxyConf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct HttpProxyConf {
     /// Bind address, e.g. `0.0.0.0:8080`
+    #[serde(default = "default_http_listen")]
     pub listen: String,
     /// Number of pinned worker threads (each with its own current-thread runtime).
     #[serde(default = "default_http_workers")]
@@ -35,7 +41,7 @@ pub struct HttpProxyConf {
 impl Default for HttpProxyConf {
     fn default() -> Self {
         Self {
-            listen: "0.0.0.0:8080".into(),
+            listen: default_http_listen(),
             workers: default_http_workers(),
             cores: Vec::new(),
             policy: ProxyPolicyConf::default(),
@@ -95,9 +101,17 @@ pub enum UpstreamProxyKind {
     Socks5,
 }
 
-/// Default worker count when `http_proxy.workers` is omitted from TOML.
+/// Default worker count when `http_proxy.workers` is omitted from TOML / CLI.
 pub fn default_http_workers() -> usize {
     1
+}
+
+fn default_http_listen() -> String {
+    DEFAULT_HTTP_LISTEN.into()
+}
+
+fn default_socks_listen() -> String {
+    DEFAULT_SOCKS_LISTEN.into()
 }
 
 /// Normalize a configured worker count (numeric `http_proxy.workers`).
@@ -109,15 +123,31 @@ pub fn resolve_worker_count(workers: usize) -> usize {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SocksProxyConf {
+    #[serde(default = "default_socks_listen")]
     pub listen: String,
 }
 
 impl Default for SocksProxyConf {
     fn default() -> Self {
         Self {
-            listen: "0.0.0.0:1080".into(),
+            listen: default_socks_listen(),
         }
     }
+}
+
+/// CLI / env overrides applied after defaults and optional TOML.
+#[derive(Debug, Clone, Default)]
+pub struct ConfOverrides {
+    pub listen: Option<String>,
+    pub socks_listen: Option<String>,
+    pub workers: Option<usize>,
+    pub cores: Option<Vec<usize>>,
+    pub allow_hosts: Option<Vec<String>>,
+    pub deny_hosts: Option<Vec<String>>,
+    pub outbound_interface: Option<String>,
+    pub upstream_addr: Option<String>,
+    pub upstream_kind: Option<UpstreamProxyKind>,
+    pub upstream_disabled: bool,
 }
 
 impl AturConf {
@@ -132,7 +162,8 @@ impl AturConf {
                 AturError::config_with_hint(
                     format!("config file not found: `{}`", path.display()),
                     format!(
-                        "create one (see `conf.sample.toml`) or pass `--config <path>`\n           example: atur-proxy --config {}",
+                        "omit `--config` to run with built-in defaults, or create a file\n           \
+                         example: atur-proxy\n           example: atur-proxy --config {}",
                         path.display()
                     ),
                 )
@@ -152,17 +183,93 @@ impl AturConf {
         })
     }
 
+    /// Resolve config without requiring a file.
+    ///
+    /// 1. Built-in defaults  
+    /// 2. Optional TOML (`--config`, else `atur.toml` / `$ATUR_CONFIG` if present)  
+    /// 3. CLI overrides (only fields the user set)
+    ///
+    /// Returns `(conf, path_used)` — `path_used` is `None` when running on defaults only.
+    pub async fn resolve(
+        config_arg: Option<&Path>,
+        overrides: &ConfOverrides,
+    ) -> Result<(Self, Option<PathBuf>), AturError> {
+        let (mut conf, path_used) = match config_arg {
+            Some(path) => {
+                let conf = Self::load_from_path(path).await?;
+                (conf, Some(path.to_path_buf()))
+            }
+            None => {
+                let soft = default_config_path();
+                if soft.is_file() {
+                    let conf = Self::load_from_path(&soft).await?;
+                    info!(
+                        path = %soft.display(),
+                        "loaded config (pass --config to pin a path; omit file for defaults)"
+                    );
+                    (conf, Some(soft))
+                } else {
+                    info!(
+                        listen = DEFAULT_HTTP_LISTEN,
+                        workers = default_http_workers(),
+                        "no config file — using built-in defaults (override with CLI flags)"
+                    );
+                    (Self::default(), None)
+                }
+            }
+        };
+        conf.apply_overrides(overrides);
+        Ok((conf, path_used))
+    }
+
+    pub fn apply_overrides(&mut self, o: &ConfOverrides) {
+        if let Some(listen) = &o.listen {
+            self.http_proxy.listen = listen.clone();
+        }
+        if let Some(listen) = &o.socks_listen {
+            self.socks_proxy.listen = listen.clone();
+        }
+        if let Some(workers) = o.workers {
+            self.http_proxy.workers = resolve_worker_count(workers);
+        }
+        if let Some(cores) = &o.cores {
+            self.http_proxy.cores = cores.clone();
+        }
+        if let Some(hosts) = &o.allow_hosts {
+            self.http_proxy.policy.allow_hosts = hosts.clone();
+        }
+        if let Some(hosts) = &o.deny_hosts {
+            self.http_proxy.policy.deny_hosts = hosts.clone();
+        }
+        if let Some(iface) = &o.outbound_interface {
+            self.http_proxy.policy.outbound_interface = iface.clone();
+        }
+        if o.upstream_disabled {
+            self.http_proxy.policy.upstream_proxy = None;
+        } else if let Some(addr) = &o.upstream_addr {
+            let kind = o.upstream_kind.unwrap_or_default();
+            self.http_proxy.policy.upstream_proxy = Some(UpstreamProxyConf {
+                enabled: true,
+                kind,
+                addr: addr.clone(),
+            });
+        }
+    }
+
     /// Load config into an [`ArcSwap`] and spawn a background task that reloads
     /// when the file's mtime changes.
     ///
     /// `on_reload` is invoked after each successful parse (including the initial
-    /// load) so callers can rebuild derived state such as [`crate::net::egress::EgressPlan`].
+    /// load) so callers can rebuild derived state such as [`crate::help::system::EgressPlan`].
+    /// CLI overrides are re-applied after every reload.
     pub async fn load_hot_reload(
         path: impl AsRef<Path>,
+        overrides: ConfOverrides,
         mut on_reload: impl FnMut(&AturConf) + Send + 'static,
     ) -> Result<Arc<ArcSwap<Self>>, AturError> {
         let path = path.as_ref().to_path_buf();
-        let conf = Self::load_from_path(&path).await?;
+        let mut conf = Self::load_from_path(&path).await?;
+        conf.apply_overrides(&overrides);
         on_reload(&conf);
         let swap = Arc::new(ArcSwap::from_pointee(conf));
 
@@ -181,7 +288,8 @@ impl AturConf {
                 last_mtime = mtime;
 
                 match AturConf::load_from_path(&path).await {
-                    Ok(conf) => {
+                    Ok(mut conf) => {
+                        conf.apply_overrides(&overrides);
                         on_reload(&conf);
                         swap_bg.store(Arc::new(conf));
                         info!(path = %path.display(), "config reloaded");
@@ -335,6 +443,41 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err.kind(), crate::AturErrorKind::Config));
         assert!(err.hint().is_some());
+    }
+
+    #[tokio::test]
+    async fn resolve_without_file_uses_defaults() {
+        let _guard = EnvGuard::set("ATUR_CONFIG", "/tmp/atur-missing-for-resolve-xyz.toml");
+        let (conf, path) = AturConf::resolve(None, &ConfOverrides::default())
+            .await
+            .unwrap();
+        assert!(path.is_none());
+        assert_eq!(conf.http_proxy.listen, DEFAULT_HTTP_LISTEN);
+        assert_eq!(conf.http_proxy.workers, 1);
+        assert_eq!(conf.socks_proxy.listen, DEFAULT_SOCKS_LISTEN);
+    }
+
+    #[tokio::test]
+    async fn resolve_applies_cli_overrides() {
+        let _guard = EnvGuard::set("ATUR_CONFIG", "/tmp/atur-missing-for-resolve-xyz.toml");
+        let o = ConfOverrides {
+            listen: Some("127.0.0.1:9999".into()),
+            workers: Some(4),
+            deny_hosts: Some(vec!["evil.test".into()]),
+            ..ConfOverrides::default()
+        };
+        let (conf, _) = AturConf::resolve(None, &o).await.unwrap();
+        assert_eq!(conf.http_proxy.listen, "127.0.0.1:9999");
+        assert_eq!(conf.http_proxy.workers, 4);
+        assert_eq!(conf.http_proxy.policy.deny_hosts, vec!["evil.test"]);
+    }
+
+    #[test]
+    fn empty_toml_deserializes_to_defaults() {
+        let conf: AturConf = toml::from_str("").unwrap();
+        assert_eq!(conf.http_proxy.listen, DEFAULT_HTTP_LISTEN);
+        assert_eq!(conf.socks_proxy.listen, DEFAULT_SOCKS_LISTEN);
+        assert_eq!(conf.http_proxy.workers, 1);
     }
 
     #[test]

@@ -71,8 +71,7 @@ pub fn rank_cores_by_idle(before: &[CpuCounters], after: &[CpuCounters]) -> Vec<
     }
 
     scored.sort_by(|x, y| {
-        y.1
-            .partial_cmp(&x.1)
+        y.1.partial_cmp(&x.1)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| x.0.cmp(&y.0))
     });

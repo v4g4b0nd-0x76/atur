@@ -7,11 +7,16 @@ use crate::AturError;
 /// Apply listen-socket options shared across workers (`SO_REUSEADDR` already set by caller).
 pub fn tune_listen_socket(socket: &Socket) -> Result<(), AturError> {
     // macOS / BSD / Linux: SO_REUSEPORT for one listen fd per pinned worker.
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd"
+    ))]
     {
-        socket.set_reuse_port(true).map_err(|e| {
-            AturError::io(format!("failed to set SO_REUSEPORT: {e}"))
-        })?;
+        socket
+            .set_reuse_port(true)
+            .map_err(|e| AturError::io(format!("failed to set SO_REUSEPORT: {e}")))?;
     }
 
     #[cfg(target_os = "macos")]
@@ -25,9 +30,9 @@ pub fn tune_listen_socket(socket: &Socket) -> Result<(), AturError> {
 
 /// Apply options on freshly accepted or outbound-connected streams.
 pub fn tune_stream_socket(socket: &Socket) -> Result<(), AturError> {
-    socket.set_nodelay(true).map_err(|e| {
-        AturError::io(format!("failed to set TCP_NODELAY: {e}"))
-    })?;
+    socket
+        .set_nodelay(true)
+        .map_err(|e| AturError::io(format!("failed to set TCP_NODELAY: {e}")))?;
 
     #[cfg(target_os = "macos")]
     {

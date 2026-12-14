@@ -2,6 +2,37 @@
 
 HTTP forward proxy (`atur-proxy`): thread-per-core workers, keep-alive, upstream pooling, and per-request policy.
 
+## Install
+
+Prebuilt binaries (Linux / macOS, x86_64 + aarch64) from GitHub Releases:
+
+```bash
+# curl
+curl -fsSL https://raw.githubusercontent.com/v4g4b0nd-0x76/atur/main/install.sh | sh
+
+# wget
+wget -qO- https://raw.githubusercontent.com/v4g4b0nd-0x76/atur/main/install.sh | sh
+```
+
+Installs to `~/.local/bin/atur-proxy` by default.
+
+```bash
+# pin a version / custom location
+ATUR_VERSION=v0.0.1 INSTALL_DIR=/usr/local/bin sudo -E sh -c \
+  'curl -fsSL https://raw.githubusercontent.com/v4g4b0nd-0x76/atur/main/install.sh | sh'
+
+# preview
+ATUR_DRY_RUN=1 curl -fsSL https://raw.githubusercontent.com/v4g4b0nd-0x76/atur/main/install.sh | sh
+```
+
+From source:
+
+```bash
+cargo install --path atur-proxy
+# or
+cargo build -p atur-proxy --release
+```
+
 **Platforms**
 
 | OS | Accept | Socket / egress tweaks |
@@ -106,23 +137,100 @@ flowchart LR
 
 ## Run
 
+No config file required — defaults listen on `0.0.0.0:8080` with 1 worker:
+
 ```bash
+atur-proxy
+atur-proxy --listen 127.0.0.1:8080 --workers 4
+atur-proxy --deny-host evil.example --outbound-interface eth1
+atur-proxy --upstream 127.0.0.1:9050 --upstream-kind socks5
+
+# optional TOML (also auto-loaded if ./atur.toml or $ATUR_CONFIG exists)
+atur-proxy --config atur.toml --hotreload
 cp atur-proxy/conf.sample.toml atur.toml
-cargo run -p atur-proxy --release -- --config atur.toml
+
+# from source
+cargo run -p atur-proxy --release
+cargo run -p atur-proxy --release -- --listen 0.0.0.0:8080 --workers 2
 
 cargo run -p atur-proxy --release --example bench_http_proxy -- 64 8 1
 # CONCURRENCY DURATION_SECS WORKERS
 ```
 
+| Flag | Default |
+|------|---------|
+| `--listen` / `-l` | `0.0.0.0:8080` |
+| `--socks-listen` | `0.0.0.0:1080` |
+| `--workers` / `-w` | `1` |
+| `--cores` | unset (worker index) |
+| `--allow-host` / `--deny-host` | empty (allow all) |
+| `--log` | `info` |
+
+## Release
+
+CI runs tests + release builds on Linux/macOS (`ci.yml`). Pushing a `v*.*.*` tag builds archives and publishes a GitHub Release (`release.yml`):
+
+```bash
+make patch          # bump workspace version, commit, tag
+PUSH=1 make patch   # also push commit + tag → auto release
+```
+
+Assets: `atur-proxy-<ver>-<target>.tar.gz` + `.sha256` / `SHA256SUMS` for:
+
+- `x86_64-unknown-linux-gnu`
+- `aarch64-unknown-linux-gnu`
+- `x86_64-apple-darwin`
+- `aarch64-apple-darwin`
+
+## Point clients at atur (`sysproxy`)
+
+Configure the OS desktop proxy or a known app without starting the dataplane:
+
+```bash
+atur-proxy sysproxy status
+atur-proxy sysproxy set --http http://127.0.0.1:8080          # GNOME / macOS
+atur-proxy sysproxy set --also-env --dry-run                  # preview
+atur-proxy sysproxy unset
+atur-proxy sysproxy services                                  # macOS NIC names
+
+atur-proxy sysproxy app list
+atur-proxy sysproxy app set browser --http http://127.0.0.1:8080   # Chrome/Firefox/Safari via system+files
+atur-proxy sysproxy app show browser
+atur-proxy sysproxy app set firefox --http http://127.0.0.1:8080
+atur-proxy sysproxy app set chrome --http http://127.0.0.1:8080
+atur-proxy sysproxy app unset browser
+```
+
+
+If `--http` is omitted, the URL is derived from `http_proxy.listen` in `--config` / `atur.toml` (`0.0.0.0:8080` → `http://127.0.0.1:8080`).
+
+## Shell tab completion + colors
+
+```bash
+# zsh
+mkdir -p ~/.local/share/zsh/site-functions
+atur-proxy completions zsh > ~/.local/share/zsh/site-functions/_atur-proxy
+# ensure fpath includes that dir, then: exec zsh
+
+# bash
+eval "$(atur-proxy completions bash)"
+
+# fish
+atur-proxy completions fish > ~/.config/fish/completions/atur-proxy.fish
+```
+
+`--help` uses colored clap styles; `sysproxy` output uses ANSI colors (honors `NO_COLOR`).
+
 ## Layout
 
 | Path | Role |
 |------|------|
-| `atur-proxy/src/main.rs` | CLI, daemonize, start workers |
+| `atur-proxy/src/main.rs` | Entry: serve / sysproxy / completions |
+| `atur-proxy/src/help/cli.rs` | Clap tree, colors, shell completions |
+| `atur-proxy/src/help/sysproxy.rs` | OS + app/browser proxy configuration |
+| `atur-proxy/src/help/config.rs` | TOML + hot-reload |
+| `atur-proxy/src/help/system/` | CPU pick, thread pin, outbound egress |
 | `atur-proxy/src/net/listen.rs` | Accept loop (`io_uring` / kqueue) |
 | `atur-proxy/src/net/socket_opts.rs` | OS-specific socket2 tweaks |
 | `atur-proxy/src/net/proxy.rs` | Parse, pool, relay |
 | `atur-proxy/src/net/policy.rs` | Policy / `RequestContext` |
-| `atur-proxy/src/net/egress.rs` | Interface bind + parent proxy |
-| `atur-proxy/src/net/runtime.rs` | CPU pin + runtimes |
-| `atur-proxy/src/help/config.rs` | TOML + hot-reload |

@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 
+use crate::AturError;
 use crate::help::config::{AturConf, ProxyPolicyConf};
 use crate::net::proxy::try_parse_http_request;
-use crate::AturError;
 
 /// Packed `[offset:u32][len:u32]` into `RequestContext::head`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

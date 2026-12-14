@@ -181,10 +181,7 @@ async fn follow_log(path: &Path, cancel: CancellationToken) -> Result<(), AturEr
 
         let mut buf = Vec::new();
         file.read_to_end(&mut buf).await.map_err(|e| {
-            AturError::io(format!(
-                "could not read log file `{}`: {e}",
-                path.display()
-            ))
+            AturError::io(format!("could not read log file `{}`: {e}", path.display()))
         })?;
         offset += buf.len() as u64;
 

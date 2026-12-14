@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use atur_proxy::help::config::AturConf;
-use atur_proxy::net::egress::EgressPlan;
+use atur_proxy::help::system::EgressPlan;
 use atur_proxy::net::listen::start_http_proxy;
 use atur_proxy::net::proxy::{handle_proxy_stream, try_parse_http_request};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -78,7 +78,8 @@ async fn main() {
     let origin_addr = origin.local_addr().unwrap();
     tokio::spawn(origin_server(origin));
 
-    let probe = atur_proxy::net::listen::bind_http_listener("127.0.0.1:0".parse().unwrap()).unwrap();
+    let probe =
+        atur_proxy::net::listen::bind_http_listener("127.0.0.1:0".parse().unwrap()).unwrap();
     let proxy_port = probe.local_addr().unwrap().as_socket().unwrap().port();
     drop(probe);
 
@@ -159,7 +160,9 @@ async fn main() {
 
     cancel.cancel();
     hcancel.cancel();
-    tokio::task::spawn_blocking(move || workers.join()).await.ok();
+    tokio::task::spawn_blocking(move || workers.join())
+        .await
+        .ok();
 
     let full_rps = ok as f64 / full_elapsed.as_secs_f64().max(1e-9);
     let handler_rps = ok_h as f64 / handler_elapsed.as_secs_f64().max(1e-9);
@@ -217,8 +220,7 @@ async fn origin_server(listener: TcpListener) {
         };
         tokio::spawn(async move {
             let mut buf = [0u8; 4096];
-            let resp =
-                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nOK";
+            let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nOK";
             loop {
                 let n = match sock.read(&mut buf).await {
                     Ok(0) => return,

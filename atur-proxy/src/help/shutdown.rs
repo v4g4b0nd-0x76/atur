@@ -28,15 +28,12 @@ pub async fn cancelled(token: &CancellationToken) {
 async fn wait_for_signal() -> Result<(), AturError> {
     use tokio::signal::unix::{SignalKind, signal};
 
-    let mut sigterm = signal(SignalKind::terminate()).map_err(|e| {
-        AturError::process(format!("could not install SIGTERM handler: {e}"))
-    })?;
-    let mut sigint = signal(SignalKind::interrupt()).map_err(|e| {
-        AturError::process(format!("could not install SIGINT handler: {e}"))
-    })?;
-    let mut sighup = signal(SignalKind::hangup()).map_err(|e| {
-        AturError::process(format!("could not install SIGHUP handler: {e}"))
-    })?;
+    let mut sigterm = signal(SignalKind::terminate())
+        .map_err(|e| AturError::process(format!("could not install SIGTERM handler: {e}")))?;
+    let mut sigint = signal(SignalKind::interrupt())
+        .map_err(|e| AturError::process(format!("could not install SIGINT handler: {e}")))?;
+    let mut sighup = signal(SignalKind::hangup())
+        .map_err(|e| AturError::process(format!("could not install SIGHUP handler: {e}")))?;
 
     loop {
         tokio::select! {
