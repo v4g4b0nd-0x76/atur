@@ -17,7 +17,7 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     # Skip CI on release bump commits — Release workflow owns those.
-    if: ${{ !startsWith(github.event.head_commit.message || '', 'chore: release') }}
+    if: github.event_name == 'pull_request' || !startsWith(github.event.head_commit.message, 'chore: release')
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -45,7 +45,7 @@ jobs:
 
   build:
     name: build (${{ matrix.target }})
-    if: ${{ !startsWith(github.event.head_commit.message || '', 'chore: release') }}
+    if: github.event_name == 'pull_request' || !startsWith(github.event.head_commit.message, 'chore: release')
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
