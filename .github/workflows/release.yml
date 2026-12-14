@@ -24,39 +24,39 @@ env:
 
 jobs:
   build:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-          # Both Darwin targets on macos-14 (arm64 can cross-compile x86_64).
-          # macos-13 runners often sit queued indefinitely on free tiers.
-          - os: macos-14
-            target: aarch64-apple-darwin
-          - os: macos-14
-            target: x86_64-apple-darwin
+          - name: linux-x86_64
+            os: ubuntu-latest
+            rust_targets: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            rust_targets: aarch64-unknown-linux-gnu
+            targets: aarch64-unknown-linux-gnu
+          # One macOS job builds both Darwin arches (avoids flaky parallel mac runners).
+          - name: macos
+            os: macos-14
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            targets: aarch64-apple-darwin x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust_targets }}
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
+          key: release-${{ matrix.name }}
 
-      - name: Build
-        run: cargo build -p "${BIN}" --release --target "${{ matrix.target }}"
-
-      - name: Package
+      - name: Build and package
         shell: bash
         run: |
           set -euo pipefail
@@ -67,27 +67,29 @@ jobs:
           fi
           VERSION="${VERSION#v}"
           [[ -n "${VERSION}" ]] || VERSION="$(grep -E '^version\s*=' Cargo.toml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
-          STAGE="dist/${BIN}-${VERSION}-${{ matrix.target }}"
-          mkdir -p "${STAGE}"
-          cp "target/${{ matrix.target }}/release/${BIN}" "${STAGE}/"
-          cp atur-proxy/conf.sample.toml "${STAGE}/"
-          cp README.md "${STAGE}/"
-          cp install.sh "${STAGE}/"
-          (
-            cd dist
-            tar -czf "${BIN}-${VERSION}-${{ matrix.target }}.tar.gz" "${BIN}-${VERSION}-${{ matrix.target }}"
-          )
-          if command -v sha256sum >/dev/null; then
-            (cd dist && sha256sum "${BIN}-${VERSION}-${{ matrix.target }}.tar.gz" > "${BIN}-${VERSION}-${{ matrix.target }}.tar.gz.sha256")
-          else
-            (cd dist && shasum -a 256 "${BIN}-${VERSION}-${{ matrix.target }}.tar.gz" > "${BIN}-${VERSION}-${{ matrix.target }}.tar.gz.sha256")
-          fi
+          mkdir -p dist
+          for target in ${{ matrix.targets }}; do
+            echo "==> building ${target}"
+            cargo build -p "${BIN}" --release --target "${target}"
+            STAGE="dist/${BIN}-${VERSION}-${target}"
+            mkdir -p "${STAGE}"
+            cp "target/${target}/release/${BIN}" "${STAGE}/"
+            cp atur-proxy/conf.sample.toml "${STAGE}/"
+            cp README.md "${STAGE}/"
+            cp install.sh "${STAGE}/"
+            tar -C dist -czf "dist/${BIN}-${VERSION}-${target}.tar.gz" "${BIN}-${VERSION}-${target}"
+            if command -v sha256sum >/dev/null; then
+              (cd dist && sha256sum "${BIN}-${VERSION}-${target}.tar.gz" > "${BIN}-${VERSION}-${target}.tar.gz.sha256")
+            else
+              (cd dist && shasum -a 256 "${BIN}-${VERSION}-${target}.tar.gz" > "${BIN}-${VERSION}-${target}.tar.gz.sha256")
+            fi
+          done
           ls -lh dist/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.BIN }}-${{ matrix.target }}
+          name: ${{ env.BIN }}-${{ matrix.name }}
           path: |
             dist/*.tar.gz
             dist/*.sha256
@@ -96,6 +98,7 @@ jobs:
   release:
     name: GitHub Release
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
