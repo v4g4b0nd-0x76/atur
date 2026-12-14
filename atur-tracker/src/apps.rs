@@ -104,7 +104,11 @@ pub fn list_desktop_apps() -> Result<Vec<DesktopApp>, AppsError> {
             }
         }
     }
-    out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    out.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+    });
     Ok(out)
 }
 
@@ -213,13 +217,15 @@ pub fn resolve_launch(query: &str) -> Result<(PathBuf, Vec<String>), AppsError> 
     // Match desktop app by id or name (substring, case-insensitive)
     let apps = list_desktop_apps().unwrap_or_default();
     let ql = q.to_ascii_lowercase();
-    let hit = apps.iter().find(|a| a.id.eq_ignore_ascii_case(q)).or_else(|| {
-        apps.iter().find(|a| a.name.eq_ignore_ascii_case(q))
-    }).or_else(|| {
-        apps.iter().find(|a| {
-            a.id.to_ascii_lowercase().contains(&ql) || a.name.to_ascii_lowercase().contains(&ql)
-        })
-    });
+    let hit = apps
+        .iter()
+        .find(|a| a.id.eq_ignore_ascii_case(q))
+        .or_else(|| apps.iter().find(|a| a.name.eq_ignore_ascii_case(q)))
+        .or_else(|| {
+            apps.iter().find(|a| {
+                a.id.to_ascii_lowercase().contains(&ql) || a.name.to_ascii_lowercase().contains(&ql)
+            })
+        });
 
     if let Some(app) = hit {
         if let Some(cmd) = &app.command {
@@ -252,7 +258,12 @@ pub fn format_app_table(apps: &[DesktopApp], limit: Option<usize>) -> String {
     };
     for a in iter {
         let cmd = a.command.as_deref().unwrap_or("-");
-        lines.push(format!("{:<28} {:<32} {}", truncate(&a.id, 28), truncate(&a.name, 32), cmd));
+        lines.push(format!(
+            "{:<28} {:<32} {}",
+            truncate(&a.id, 28),
+            truncate(&a.name, 32),
+            cmd
+        ));
     }
     if let Some(n) = limit {
         if apps.len() > n {

@@ -1,6 +1,6 @@
 //! Simple ANSI / HTML rendering of track events.
 
-use crate::color::{ansi_for, html_for, ANSI_RESET};
+use crate::color::{ANSI_RESET, ansi_for, html_for};
 use crate::event::TrackEvent;
 
 pub fn format_event_line(ev: &TrackEvent) -> String {
@@ -51,7 +51,11 @@ pub fn format_detail(ev: &TrackEvent) -> String {
     out.push_str(&format!("peer_ip:    {:?}\n", ev.peer_ip));
     out.push_str(&format!("tab_origin: {:?}\n", ev.tab_origin));
     out.push_str(&format!("tags:       {:?}\n", ev.tags));
-    out.push_str(&format!("color:      {} ({})\n", html_for(ev.color), ansi_for(ev.color)));
+    out.push_str(&format!(
+        "color:      {} ({})\n",
+        html_for(ev.color),
+        ansi_for(ev.color)
+    ));
     if !ev.redirects.is_empty() {
         out.push_str(&format!("redirects:  {:?}\n", ev.redirects));
     }
@@ -80,7 +84,10 @@ pub fn render_html(events: &[TrackEvent], title: &str) -> String {
     let mut rows = String::new();
     for ev in events {
         let color = html_for(ev.color);
-        let status = ev.status.map(|s| s.to_string()).unwrap_or_else(|| "-".into());
+        let status = ev
+            .status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "-".into());
         let dur = ev
             .duration_ms
             .map(|d| d.to_string())

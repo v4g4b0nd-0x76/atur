@@ -19,8 +19,10 @@ pub mod view;
 
 pub use color::decorate;
 pub use event::{ColorHint, Enrichment, HeaderMapLite, Source, TrackEvent};
-pub use export::{export_session, ExportFormat};
+pub use export::{ExportFormat, export_session};
 pub use filter::EventFilter;
-pub use fingerprint::{builtin_profiles, pick as pick_identity, suggest as suggest_identities, IdentityProfile};
-pub use ingest::{start_ingest, IngestHandle};
-pub use store::{default_base_dir, SessionStore};
+pub use fingerprint::{
+    IdentityProfile, builtin_profiles, pick as pick_identity, suggest as suggest_identities,
+};
+pub use ingest::{IngestHandle, start_ingest};
+pub use store::{SessionStore, default_base_dir};

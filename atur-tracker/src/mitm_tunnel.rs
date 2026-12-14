@@ -221,7 +221,9 @@ async fn try_mitm(
 }
 
 fn path_from_abs(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
     let idx = rest.find('/')?;
     Some(rest[idx..].split('?').next().unwrap_or("/").to_string())
 }

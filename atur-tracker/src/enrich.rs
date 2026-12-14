@@ -77,10 +77,7 @@ fn tech_from_content_type(ct: &str) -> Vec<String> {
 
 pub fn resolve_peer_ip(host: &str, port: u16) -> Option<std::net::IpAddr> {
     let addr = format!("{host}:{port}");
-    addr.to_socket_addrs()
-        .ok()?
-        .next()
-        .map(|s| s.ip())
+    addr.to_socket_addrs().ok()?.next().map(|s| s.ip())
 }
 
 /// Apply enrichment onto an event (mutates).

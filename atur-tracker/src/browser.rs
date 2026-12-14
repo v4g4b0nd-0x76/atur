@@ -68,9 +68,7 @@ pub fn install_companion(ingest_url: &str) -> Result<InstallReport, BrowserError
         serde_json::json!({ "ingestUrl": ingest_url }).to_string(),
     )?;
     notes.push(format!("extension unpacked → {}", dest.display()));
-    notes.push(
-        "`scan with chrome` loads this automatically in a dedicated Chrome profile".into(),
-    );
+    notes.push("`scan with chrome` loads this automatically in a dedicated Chrome profile".into());
     notes.push(format!(
         "manual Chrome: chrome://extensions → Load unpacked → {}",
         dest.display()
@@ -242,7 +240,8 @@ pub fn launch(opts: &LaunchOpts) -> Result<String, BrowserError> {
             let _ = fs::create_dir_all(share_dir());
             if let Ok(f) = fs::File::create(&log) {
                 cmd.stdout(std::process::Stdio::from(
-                    f.try_clone().unwrap_or_else(|_| fs::File::create(&log).unwrap()),
+                    f.try_clone()
+                        .unwrap_or_else(|_| fs::File::create(&log).unwrap()),
                 ));
                 cmd.stderr(std::process::Stdio::from(f));
             } else {

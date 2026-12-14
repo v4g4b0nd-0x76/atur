@@ -29,9 +29,8 @@ pub struct SessionStore {
 
 impl SessionStore {
     pub fn create(base: impl AsRef<Path>, session_id: Option<String>) -> Result<Self, StoreError> {
-        let session_id = session_id.unwrap_or_else(|| {
-            format!("scan-{}", Utc::now().format("%Y%m%dT%H%M%SZ"))
-        });
+        let session_id =
+            session_id.unwrap_or_else(|| format!("scan-{}", Utc::now().format("%Y%m%dT%H%M%SZ")));
         let root = base.as_ref().join(&session_id);
         fs::create_dir_all(&root)?;
         let meta = serde_json::json!({

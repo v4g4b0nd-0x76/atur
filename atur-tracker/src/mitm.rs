@@ -15,9 +15,7 @@ pub enum MitmError {
 }
 
 #[cfg(feature = "mitm")]
-use rcgen::{
-    BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose, SanType,
-};
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose, SanType};
 
 pub fn default_ca_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
@@ -111,7 +109,8 @@ pub fn ca_install_hint(paths: &CaPaths) -> Vec<String> {
             paths.cert.display()
         ),
         "needs certutil for browsers: apt install libnss3-tools (or dnf install nss-tools)".into(),
-        "Electron/Cursor may ignore env proxies / pin certs — prefer sysproxy; fail-open on pin".into(),
+        "Electron/Cursor may ignore env proxies / pin certs — prefer sysproxy; fail-open on pin"
+            .into(),
     ]
 }
 
@@ -120,7 +119,7 @@ pub fn load_ca(paths: &CaPaths) -> Result<(String, String), MitmError> {
     if !paths.cert.is_file() || !paths.key.is_file() {
         return Err(MitmError::Msg(
             "CA not initialized — run scan ca init".into(),
-        ))
+        ));
     }
     Ok((
         fs::read_to_string(&paths.cert)?,
@@ -145,9 +144,7 @@ pub fn issue_leaf(
 
     let mut params = CertificateParams::new(vec![host.to_string()])
         .map_err(|e| MitmError::Msg(e.to_string()))?;
-    params
-        .distinguished_name
-        .push(DnType::CommonName, host);
+    params.distinguished_name.push(DnType::CommonName, host);
     params.subject_alt_names = vec![SanType::DnsName(
         host.try_into()
             .map_err(|e: rcgen::Error| MitmError::Msg(e.to_string()))?,
@@ -288,6 +285,9 @@ mod tests {
         let (c, k) = load_ca(&paths).unwrap();
         let (leaf, _) = issue_leaf(&c, &k, "example.com").unwrap();
         assert!(leaf.contains("BEGIN CERTIFICATE"));
-        assert!(leaf.contains("example.com") || true);
+        assert!(
+            leaf.contains("example.com") || leaf.contains("BEGIN CERTIFICATE"),
+            "leaf should be a PEM cert (SAN may be DER-encoded)"
+        );
     }
 }

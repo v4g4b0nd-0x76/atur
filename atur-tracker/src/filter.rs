@@ -66,12 +66,7 @@ mod tests {
 
     #[test]
     fn match_and_origin() {
-        let f = EventFilter::new(
-            Some("doubleclick|ads"),
-            Some("pornhub\\.com"),
-            None,
-        )
-        .unwrap();
+        let f = EventFilter::new(Some("doubleclick|ads"), Some("pornhub\\.com"), None).unwrap();
         let mut ev = TrackEvent::new("s", Source::BrowserCompanion, "https://doubleclick.net/x");
         ev.tab_origin = Some("https://www.pornhub.com/".into());
         assert!(f.allows(&ev));

@@ -24,9 +24,8 @@ pub fn start_ingest(
     store: SessionStore,
     filter: EventFilter,
 ) -> Result<IngestHandle, crate::store::StoreError> {
-    let server = Server::http(bind).map_err(|e| {
-        crate::store::StoreError::Msg(format!("ingest bind {bind}: {e}"))
-    })?;
+    let server = Server::http(bind)
+        .map_err(|e| crate::store::StoreError::Msg(format!("ingest bind {bind}: {e}")))?;
     let addr = server.server_addr().to_ip().unwrap_or(bind);
     let stop = Arc::new(Mutex::new(false));
     let stop2 = Arc::clone(&stop);
@@ -56,7 +55,8 @@ pub fn start_ingest(
                     }
                     Err(e) => {
                         let _ = req.respond(
-                            Response::from_string(format!("{e}\n")).with_status_code(StatusCode(500)),
+                            Response::from_string(format!("{e}\n"))
+                                .with_status_code(StatusCode(500)),
                         );
                     }
                 }
@@ -67,18 +67,24 @@ pub fn start_ingest(
                 let _ = std::io::Read::read_to_string(&mut req.as_reader(), &mut body);
                 match handle_ingest_body(&store, &filter, &body) {
                     Ok(n) => {
-                        let _ = req.respond(Response::from_string(format!("{{\"ok\":true,\"n\":{n}}}\n")));
+                        let _ = req.respond(Response::from_string(format!(
+                            "{{\"ok\":true,\"n\":{n}}}\n"
+                        )));
                     }
                     Err(e) => {
                         let _ = req.respond(
-                            Response::from_string(format!("{{\"ok\":false,\"error\":{}}}\n", serde_json::to_string(&e.to_string()).unwrap()))
-                                .with_status_code(StatusCode(400)),
+                            Response::from_string(format!(
+                                "{{\"ok\":false,\"error\":{}}}\n",
+                                serde_json::to_string(&e.to_string()).unwrap()
+                            ))
+                            .with_status_code(StatusCode(400)),
                         );
                     }
                 }
                 continue;
             }
-            let _ = req.respond(Response::from_string("not found\n").with_status_code(StatusCode(404)));
+            let _ =
+                req.respond(Response::from_string("not found\n").with_status_code(StatusCode(404)));
         }
     });
 

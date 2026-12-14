@@ -99,9 +99,7 @@ pub fn install(paths: &CaPaths, opts: InstallOpts) -> Result<InstallReport, Trus
         for dir in profiles {
             match install_nss_db(&dir, paths, CA_NICKNAME) {
                 Ok(msg) => report.ok.push(msg),
-                Err(e) => report
-                    .warn
-                    .push(format!("Firefox {}: {e}", dir.display())),
+                Err(e) => report.warn.push(format!("Firefox {}: {e}", dir.display())),
             }
         }
     }
@@ -140,9 +138,8 @@ pub fn install(paths: &CaPaths, opts: InstallOpts) -> Result<InstallReport, Trus
                 ));
             }
         } else {
-            report.need_sudo_hint = Some(
-                "system install skipped (not root; pass --ask-sudo or run with sudo)".into(),
-            );
+            report.need_sudo_hint =
+                Some("system install skipped (not root; pass --ask-sudo or run with sudo)".into());
         }
     }
 
@@ -163,9 +160,7 @@ pub fn uninstall(paths: &CaPaths, opts: InstallOpts) -> Result<InstallReport, Tr
         for dir in firefox_profile_dirs() {
             match uninstall_nss_db(&dir, CA_NICKNAME) {
                 Ok(msg) => report.ok.push(msg),
-                Err(e) => report
-                    .warn
-                    .push(format!("Firefox {}: {e}", dir.display())),
+                Err(e) => report.warn.push(format!("Firefox {}: {e}", dir.display())),
             }
         }
     }
@@ -267,7 +262,12 @@ fn ensure_nssdb(dir: &Path) -> Result<(), TrustError> {
         )
     })?;
     let status = Command::new(&certutil)
-        .args(["-N", "-d", &format!("sql:{}", dir.display()), "--empty-password"])
+        .args([
+            "-N",
+            "-d",
+            &format!("sql:{}", dir.display()),
+            "--empty-password",
+        ])
         .status()?;
     if !status.success() {
         // older certutil: -f empty file
@@ -410,11 +410,7 @@ fn install_system_ca(paths: &CaPaths) -> Result<Vec<String>, TrustError> {
     // Arch / generic: trust (p11-kit)
     if let Some(trust) = which("trust") {
         let status = Command::new(&trust)
-            .args([
-                "anchor",
-                "--store",
-                &paths.cert.display().to_string(),
-            ])
+            .args(["anchor", "--store", &paths.cert.display().to_string()])
             .status()?;
         if status.success() {
             out.push("p11-kit trust anchor --store OK".into());

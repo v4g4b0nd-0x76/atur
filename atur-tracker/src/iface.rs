@@ -3,8 +3,8 @@
 use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -253,14 +253,7 @@ fn open_af_packet(ifindex: u32) -> io::Result<socket2::Socket> {
 #[cfg(target_os = "linux")]
 fn recv_packet(sock: &socket2::Socket, buf: &mut [u8]) -> io::Result<usize> {
     use std::os::fd::AsRawFd;
-    let n = unsafe {
-        libc::recv(
-            sock.as_raw_fd(),
-            buf.as_mut_ptr() as *mut _,
-            buf.len(),
-            0,
-        )
-    };
+    let n = unsafe { libc::recv(sock.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len(), 0) };
     if n < 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -335,9 +328,7 @@ fn parse_frame(
         _ => return None,
     };
 
-    if !opts.ports.is_empty()
-        && !opts.ports.contains(&src_port)
-        && !opts.ports.contains(&dst_port)
+    if !opts.ports.is_empty() && !opts.ports.contains(&src_port) && !opts.ports.contains(&dst_port)
     {
         return None;
     }
@@ -357,11 +348,8 @@ fn parse_frame(
         if let Some(name) = parse_dns_qname(payload) {
             let key = format!("dns:{src_ip}:{name}");
             if dedupe.insert(key) {
-                let mut ev = TrackEvent::new(
-                    session_id,
-                    Source::IfaceCapture,
-                    format!("dns://{name}"),
-                );
+                let mut ev =
+                    TrackEvent::new(session_id, Source::IfaceCapture, format!("dns://{name}"));
                 ev.method = Some("DNS".into());
                 ev.host = name;
                 ev.peer_ip = Some(if dst_port == 53 { dst_ip } else { src_ip });
@@ -395,15 +383,11 @@ fn try_http(
     let mut parts = line.split_whitespace();
     let method = parts.next()?.to_string();
     let target = parts.next()?.to_string();
-    let host_hdr = s
-        .lines()
-        .skip(1)
-        .find_map(|l| l.split_once(':').and_then(|(k, v)| {
-            k.eq_ignore_ascii_case("host").then(|| v.trim().to_string())
-        }));
-    let host = host_hdr
-        .clone()
-        .unwrap_or_else(|| dst.to_string());
+    let host_hdr = s.lines().skip(1).find_map(|l| {
+        l.split_once(':')
+            .and_then(|(k, v)| k.eq_ignore_ascii_case("host").then(|| v.trim().to_string()))
+    });
+    let host = host_hdr.clone().unwrap_or_else(|| dst.to_string());
     let url = if target.starts_with("http://") || target.starts_with("https://") {
         target.clone()
     } else {
@@ -434,11 +418,7 @@ fn try_tls_sni(
     if !dedupe.insert(key) {
         return None;
     }
-    let mut ev = TrackEvent::new(
-        session_id,
-        Source::IfaceCapture,
-        format!("https://{sni}/"),
-    );
+    let mut ev = TrackEvent::new(session_id, Source::IfaceCapture, format!("https://{sni}/"));
     ev.method = Some("TLS".into());
     ev.host = sni.to_string();
     ev.peer_ip = Some(dst);
@@ -524,29 +504,6 @@ fn parse_server_name_extension(ext: &[u8]) -> Option<&str> {
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sni_from_minimal_client_hello_shape() {
-        // Not a full valid CH — extract_sni returns None on garbage
-        assert!(extract_sni(b"not tls").is_none());
-    }
-
-    #[test]
-    fn dns_qname_basic() {
-        // header 12 bytes + labels example.com + 0
-        let mut p = vec![0u8; 12];
-        p.extend_from_slice(&[7]);
-        p.extend_from_slice(b"example");
-        p.extend_from_slice(&[3]);
-        p.extend_from_slice(b"com");
-        p.push(0);
-        assert_eq!(parse_dns_qname(&p).as_deref(), Some("example.com"));
-    }
-}
-
 fn parse_dns_qname(payload: &[u8]) -> Option<String> {
     // Skip DNS header (12 bytes); parse first QNAME.
     if payload.len() < 13 {
@@ -596,4 +553,25 @@ pub fn format_iface_table(ifaces: &[IfaceInfo]) -> String {
         ));
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sni_from_minimal_client_hello_shape() {
+        assert!(extract_sni(b"not tls").is_none());
+    }
+
+    #[test]
+    fn dns_qname_basic() {
+        let mut p = vec![0u8; 12];
+        p.extend_from_slice(&[7]);
+        p.extend_from_slice(b"example");
+        p.extend_from_slice(&[3]);
+        p.extend_from_slice(b"com");
+        p.push(0);
+        assert_eq!(parse_dns_qname(&p).as_deref(), Some("example.com"));
+    }
 }

@@ -4,8 +4,8 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -15,12 +15,12 @@ use tokio::net::{TcpListener, TcpStream};
 use tracing::{info, warn};
 
 use atur_tracker::browser::{self, BrowserKind, LaunchOpts};
-use atur_tracker::export::{export_session, ExportFormat};
+use atur_tracker::export::{ExportFormat, export_session};
 use atur_tracker::filter::EventFilter;
 use atur_tracker::fingerprint::{self, IdentityProfile};
 use atur_tracker::ingest::start_ingest;
 use atur_tracker::mitm::{self, CaPaths};
-use atur_tracker::store::{default_base_dir, SessionStore};
+use atur_tracker::store::{SessionStore, default_base_dir};
 use atur_tracker::view::{format_detail, format_event_line};
 
 use crate::AturError;
@@ -391,13 +391,15 @@ fn with_recipe(args: ScanWithArgs) -> Result<(), AturError> {
 
 fn with_list(limit: usize) -> Result<(), AturError> {
     print_header("scan with list — installed apps");
-    let apps =
-        atur_tracker::apps::list_desktop_apps().map_err(|e| AturError::io(e.to_string()))?;
+    let apps = atur_tracker::apps::list_desktop_apps().map_err(|e| AturError::io(e.to_string()))?;
     println!(
         "{}",
         atur_tracker::apps::format_app_table(&apps, Some(limit))
     );
-    print_dim(format!("{} apps — launch any: atur-proxy scan with <id-or-name>", apps.len()));
+    print_dim(format!(
+        "{} apps — launch any: atur-proxy scan with <id-or-name>",
+        apps.len()
+    ));
     println_cmd_example("atur-proxy scan with vscode");
     println_cmd_example("atur-proxy scan with slack");
     Ok(())
@@ -420,18 +422,17 @@ fn with_browser(args: ScanWithArgs, follow: bool, target: &str) -> Result<(), At
     } else {
         args.origin_regex.clone()
     };
-    let url = args.url.clone().or_else(|| {
-        is_youtube.then(|| "https://www.youtube.com".into())
-    });
+    let url = args
+        .url
+        .clone()
+        .or_else(|| is_youtube.then(|| "https://www.youtube.com".into()));
     let match_re = args.r#match.clone().or_else(|| {
-        is_youtube.then(|| {
-            r"youtube|googlevideo|ytimg|ggpht|googleads|doubleclick|pagead".into()
-        })
+        is_youtube.then(|| r"youtube|googlevideo|ytimg|ggpht|googleads|doubleclick|pagead".into())
     });
 
     print_header(format!("scan with {target}"));
 
-    let _ = stop_quiet();
+    stop_quiet();
 
     start(ScanStartArgs {
         mode: ScanMode::Browser,
@@ -452,9 +453,7 @@ fn with_browser(args: ScanWithArgs, follow: bool, target: &str) -> Result<(), At
     wait_ingest_health(&args.ingest, Duration::from_secs(8))?;
 
     print_ok("installing companion extension pack");
-    let _ = browser_cmd(ScanBrowserCmd::Install {
-        ingest: ingest_url,
-    });
+    let _ = browser_cmd(ScanBrowserCmd::Install { ingest: ingest_url });
 
     print_ok(if is_firefox {
         "launching dedicated scan Firefox profile"
@@ -511,7 +510,7 @@ fn with_named_app(
     print_dim("app traffic uses MITM; install CA into OS trust for fewer TLS errors:");
     println_cmd_example("atur-proxy scan ca install");
 
-    let _ = stop_quiet();
+    stop_quiet();
 
     start(ScanStartArgs {
         mode: ScanMode::Mitm,
@@ -540,27 +539,13 @@ fn with_named_app(
     let exe = std::env::current_exe().map_err(|e| AturError::io(e.to_string()))?;
     let _ = Command::new(&exe)
         .args([
-            "sysproxy",
-            "app",
-            "set",
-            "env",
-            "--http",
-            &proxy,
-            "--https",
-            &proxy,
+            "sysproxy", "app", "set", "env", "--http", &proxy, "--https", &proxy,
         ])
         .status();
     if prefer_sysproxy_hint {
         let _ = Command::new(&exe)
             .args([
-                "sysproxy",
-                "app",
-                "set",
-                "chrome",
-                "--http",
-                &proxy,
-                "--https",
-                &proxy,
+                "sysproxy", "app", "set", "chrome", "--http", &proxy, "--https", &proxy,
             ])
             .status();
         print_warn("if the app is already open, restart it to pick up the proxy");
@@ -597,7 +582,9 @@ fn with_named_app(
 
     print_header("watching");
     print_dim("use the app normally — MITM HTTPS paths appear below. Ctrl+C stops scan.");
-    print_warn("apps that pin certificates or ignore proxies will show mitm_skipped / CONNECT only");
+    print_warn(
+        "apps that pin certificates or ignore proxies will show mitm_skipped / CONNECT only",
+    );
     if follow {
         view_until_ctrlc(None)?;
         let _ = stop();
@@ -677,8 +664,8 @@ fn iface_cmd(cmd: ScanIfaceCmd) -> Result<(), AturError> {
     match cmd {
         ScanIfaceCmd::List => {
             print_header("scan iface list");
-            let ifaces = atur_tracker::iface::list_interfaces()
-                .map_err(|e| AturError::io(e.to_string()))?;
+            let ifaces =
+                atur_tracker::iface::list_interfaces().map_err(|e| AturError::io(e.to_string()))?;
             println!("{}", atur_tracker::iface::format_iface_table(&ifaces));
             print_dim("capture: sudo atur-proxy scan iface enp4s0");
             print_dim("needs CAP_NET_RAW (sudo or setcap)");
@@ -732,7 +719,7 @@ fn iface_cmd(cmd: ScanIfaceCmd) -> Result<(), AturError> {
                 }
             }
 
-            let _ = stop_quiet();
+            stop_quiet();
             start(ScanStartArgs {
                 mode: ScanMode::Iface,
                 port: 18080,
@@ -951,9 +938,7 @@ fn start_detached(args: ScanStartArgs) -> Result<(), AturError> {
     fs::create_dir_all(default_base_dir()).map_err(|e| AturError::io(e.to_string()))?;
     let log_path = default_base_dir().join("scan-daemon.log");
     let log = fs::File::create(&log_path).map_err(|e| AturError::io(e.to_string()))?;
-    let log_err = log
-        .try_clone()
-        .map_err(|e| AturError::io(e.to_string()))?;
+    let log_err = log.try_clone().map_err(|e| AturError::io(e.to_string()))?;
 
     let mut cmd = Command::new(&exe);
     cmd.arg("scan").arg("start");
@@ -1078,10 +1063,7 @@ async fn handle_scan_client(
     let mut buf = Vec::with_capacity(1024);
     let mut tmp = [0u8; 2048];
     let header_end = loop {
-        let n = client
-            .read(&mut tmp)
-            .await
-            .map_err(|e| e.to_string())?;
+        let n = client.read(&mut tmp).await.map_err(|e| e.to_string())?;
         if n == 0 {
             return Ok(());
         }
@@ -1120,8 +1102,10 @@ async fn handle_scan_client(
             .map_err(|e| format!("upstream connect: {e}"))?;
 
         if let Some(ctx) = mitm_ctx {
-            atur_tracker::mitm_tunnel::handle_connect_after_200(client, upstream, &host, port, &ctx)
-                .await;
+            atur_tracker::mitm_tunnel::handle_connect_after_200(
+                client, upstream, &host, port, &ctx,
+            )
+            .await;
         } else {
             relay_tcp(client, upstream).await;
         }
@@ -1144,9 +1128,8 @@ async fn handle_scan_client(
     let mut upstream = TcpStream::connect((host.as_str(), port))
         .await
         .map_err(|e| e.to_string())?;
-    let origin_req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    );
+    let origin_req =
+        format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     // Prefer original head rewritten — for simplicity send reconstructed
     let _ = origin_req;
     upstream
@@ -1271,9 +1254,7 @@ fn view(session: Option<String>, follow: bool, last: usize, detail: bool) -> Res
     print_header(format!("scan view {}", store.session_id));
     let mut shown = 0usize;
     loop {
-        let events = store
-            .read_all()
-            .map_err(|e| AturError::io(e.to_string()))?;
+        let events = store.read_all().map_err(|e| AturError::io(e.to_string()))?;
         let start = events.len().saturating_sub(if follow {
             events.len().saturating_sub(shown)
         } else {
@@ -1317,8 +1298,8 @@ fn browser_cmd(cmd: ScanBrowserCmd) -> Result<(), AturError> {
     match cmd {
         ScanBrowserCmd::Install { ingest } => {
             print_header("scan browser install");
-            let report = browser::install_companion(&ingest)
-                .map_err(|e| AturError::io(e.to_string()))?;
+            let report =
+                browser::install_companion(&ingest).map_err(|e| AturError::io(e.to_string()))?;
             for n in report.notes {
                 print_dim(n);
             }
@@ -1350,9 +1331,9 @@ fn browser_cmd(cmd: ScanBrowserCmd) -> Result<(), AturError> {
         } => {
             let kind = if chrome {
                 BrowserKind::Chrome
-            } else if firefox {
-                BrowserKind::Firefox
             } else {
+                // Default Firefox when neither/both flags unset (`--firefox` or bare launch).
+                let _ = firefox;
                 BrowserKind::Firefox
             };
             let msg = browser::launch(&LaunchOpts {
@@ -1411,8 +1392,8 @@ fn ca_cmd(cmd: ScanCaCmd) -> Result<(), AturError> {
             let p = paths(dir);
             if system_only {
                 print_header("scan ca install (system-only)");
-                let msgs = ca_trust::install_system_only(&p)
-                    .map_err(|e| AturError::io(e.to_string()))?;
+                let msgs =
+                    ca_trust::install_system_only(&p).map_err(|e| AturError::io(e.to_string()))?;
                 for m in msgs {
                     print_ok(m);
                 }
@@ -1439,8 +1420,8 @@ fn ca_cmd(cmd: ScanCaCmd) -> Result<(), AturError> {
             let p = paths(dir);
             print_header("scan ca uninstall");
             if system_only {
-                let msgs = ca_trust::uninstall_system_only()
-                    .map_err(|e| AturError::io(e.to_string()))?;
+                let msgs =
+                    ca_trust::uninstall_system_only().map_err(|e| AturError::io(e.to_string()))?;
                 for m in msgs {
                     print_ok(m);
                 }
@@ -1483,12 +1464,14 @@ fn run_ca_install(
 ) -> Result<(), AturError> {
     print_header("scan ca install");
     print_dim(format!("CA → {}", paths.cert.display()));
-    let report = atur_tracker::ca_trust::install(paths, opts)
-        .map_err(|e| AturError::io(e.to_string()))?;
+    let report =
+        atur_tracker::ca_trust::install(paths, opts).map_err(|e| AturError::io(e.to_string()))?;
     print_trust_report(&report);
     if report.ok.is_empty() {
         print_warn("no trust store updated yet");
-        print_dim("install browser helper: sudo apt install libnss3-tools   # or: dnf install nss-tools");
+        print_dim(
+            "install browser helper: sudo apt install libnss3-tools   # or: dnf install nss-tools",
+        );
         print_dim(format!(
             "curl can use: SSL_CERT_FILE={}",
             paths.cert.display()
