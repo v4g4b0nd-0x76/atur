@@ -321,7 +321,9 @@ pub fn install(opts: &InstallOpts) -> Result<BrowserStatus, BrowserError> {
             Ok(tool) => notes.push(format!(
                 "copied filter URL to clipboard via {tool} — paste into uBO Import"
             )),
-            Err(_) => notes.push("clipboard copy skipped (install wl-copy or xclip for one-paste)".into()),
+            Err(_) => {
+                notes.push("clipboard copy skipped (install wl-copy or xclip for one-paste)".into())
+            }
         }
     }
 
@@ -695,9 +697,7 @@ fn copy_to_clipboard(text: &str) -> Result<&'static str, BrowserError> {
                 .write_all(text.as_bytes())
                 .map_err(|e| BrowserError::Msg(e.to_string()))?;
         }
-        let status = child
-            .wait()
-            .map_err(|e| BrowserError::Msg(e.to_string()))?;
+        let status = child.wait().map_err(|e| BrowserError::Msg(e.to_string()))?;
         if status.success() {
             return Ok(bin);
         }
