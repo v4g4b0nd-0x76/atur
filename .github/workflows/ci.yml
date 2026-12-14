@@ -6,12 +6,18 @@ on:
   pull_request:
     branches: [main, master]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   test:
     name: test (${{ matrix.os }})
+    # Skip CI on release bump commits — Release workflow owns those.
+    if: ${{ !startsWith(github.event.head_commit.message || '', 'chore: release') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -39,6 +45,7 @@ jobs:
 
   build:
     name: build (${{ matrix.target }})
+    if: ${{ !startsWith(github.event.head_commit.message || '', 'chore: release') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
