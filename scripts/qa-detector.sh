@@ -265,10 +265,12 @@ PROXY_PID=$!
 wait_listen "$HTTP_PORT"
 
 CODE=$(http_code "doubleclick.net")
-if [[ "$CODE" != "403" ]]; then
-  ok "HTTP custom allow overrides ads deny for doubleclick.net (code=$CODE)"
-else
+if [[ "$CODE" == "403" ]]; then
   bad "HTTP custom allow did not override (still 403)"
+elif [[ "$CODE" == "000" ]]; then
+  bad "HTTP custom allow: proxy unreachable (code=000)"
+else
+  ok "HTTP custom allow overrides ads deny for doubleclick.net (code=$CODE)"
 fi
 
 # CLI --detector flag path (no config file)
