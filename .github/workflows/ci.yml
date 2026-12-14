@@ -45,33 +45,44 @@ jobs:
         run: cargo test --workspace
 
   build:
-    name: build (${{ matrix.target }})
+    name: build (${{ matrix.name }})
     if: "github.event_name == 'pull_request' || !startsWith(github.event.head_commit.message, 'chore: release')"
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-          - os: macos-14
-            target: aarch64-apple-darwin
-          - os: macos-13
-            target: x86_64-apple-darwin
+          - name: linux-x86_64
+            os: ubuntu-latest
+            rust_targets: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            rust_targets: aarch64-unknown-linux-gnu
+            targets: aarch64-unknown-linux-gnu
+          # One macOS job for both Darwin arches (avoids flaky parallel mac runners).
+          - name: macos
+            os: macos-latest
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            targets: aarch64-apple-darwin x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust_targets }}
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: build-${{ matrix.target }}
+          key: build-${{ matrix.name }}
 
       - name: Release build
-        run: cargo build -p atur-proxy --release --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in ${{ matrix.targets }}; do
+            echo "==> building ${target}"
+            cargo build -p atur-proxy --release --target "${target}"
+          done
