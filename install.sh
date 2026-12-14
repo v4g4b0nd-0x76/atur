@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Install atur-proxy from GitHub Releases.
 #
-#   curl -fsSL https://raw.githubusercontent.com/v4g4b0nd-0x76/atur/main/install.sh | sh
-#   wget -qO- https://raw.githubusercontent.com/v4g4b0nd-0x76/atur/main/install.sh | sh
+#   curl -fsSL https://github.com/v4g4b0nd-0x76/atur/releases/latest/download/install.sh | sh
+#   wget -qO- https://github.com/v4g4b0nd-0x76/atur/releases/latest/download/install.sh | sh
 #
 # Env:
 #   ATUR_VERSION   tag without requiring leading v match (e.g. 0.0.1 or v0.0.1); default: latest
@@ -171,3 +171,4 @@ main() {
 }
 
 main "$@"
+

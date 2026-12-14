@@ -8,21 +8,21 @@ Prebuilt binaries (Linux / macOS, x86_64 + aarch64) from GitHub Releases:
 
 ```bash
 # curl
-curl -fsSL https://raw.githubusercontent.com/v4g4b0nd-0x76/atur/main/install.sh | sh
+curl -fsSL https://github.com/v4g4b0nd-0x76/atur/releases/latest/download/install.sh | sh
 
 # wget
-wget -qO- https://raw.githubusercontent.com/v4g4b0nd-0x76/atur/main/install.sh | sh
+wget -qO- https://github.com/v4g4b0nd-0x76/atur/releases/latest/download/install.sh | sh
 ```
 
 Installs to `~/.local/bin/atur-proxy` by default.
 
 ```bash
 # pin a version / custom location
-ATUR_VERSION=v0.0.1 INSTALL_DIR=/usr/local/bin sudo -E sh -c \
-  'curl -fsSL https://raw.githubusercontent.com/v4g4b0nd-0x76/atur/main/install.sh | sh'
+ATUR_VERSION=v0.0.2 INSTALL_DIR=/usr/local/bin sudo -E sh -c \
+  'curl -fsSL https://github.com/v4g4b0nd-0x76/atur/releases/latest/download/install.sh | sh'
 
 # preview
-ATUR_DRY_RUN=1 curl -fsSL https://raw.githubusercontent.com/v4g4b0nd-0x76/atur/main/install.sh | sh
+ATUR_DRY_RUN=1 curl -fsSL https://github.com/v4g4b0nd-0x76/atur/releases/latest/download/install.sh | sh
 ```
 
 From source:
