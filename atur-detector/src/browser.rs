@@ -328,11 +328,19 @@ pub fn install(opts: &InstallOpts) -> Result<BrowserStatus, BrowserError> {
     if matches!(opts.app, BrowserApp::Chrome | BrowserApp::All) {
         match detect_chrome_ubo() {
             Some(ext) => notes.push(format!(
-                "detected {ext} in Chrome profile — open its toolbar icon → Dashboard → Filter lists"
+                "detected {ext} in Chrome — toolbar icon → Dashboard/Options → Import filter URL"
             )),
-            None => notes.push(format!(
-                "uBlock Origin NOT found in Chrome — install first: {UBO_CHROME_STORE}"
-            )),
+            None => {
+                notes.push(
+                    "no uBO/uBOL in Chrome profile (classic Web Store listing is gone /error)"
+                        .into(),
+                );
+                notes.push(format!("Chrome option: uBlock Origin Lite → {UBO_CHROME_LITE_STORE}"));
+                notes.push(format!(
+                    "best for YT scriptlets: Firefox + full uBO → {UBO_FIREFOX_AMO}"
+                ));
+                notes.push(format!("other installs: {UBO_GITHUB_INSTALL}"));
+            }
         }
     }
 
@@ -347,21 +355,26 @@ pub fn install(opts: &InstallOpts) -> Result<BrowserStatus, BrowserError> {
                 ));
             }
         }
-        // Never open chrome-extension://… — Chrome blocks it from file:// and when
-        // the extension is missing (ERR_BLOCKED_BY_CLIENT). Open Web Store instead.
+        // Never open chrome-extension:// or the dead classic store ID (/error).
         if matches!(opts.app, BrowserApp::Chrome | BrowserApp::All)
             && detect_chrome_ubo().is_none()
         {
-            if let Ok(bin) = open_in_app(BrowserApp::Chrome, UBO_CHROME_STORE) {
+            if let Ok(bin) = open_in_app(BrowserApp::Chrome, UBO_CHROME_LITE_STORE) {
                 notes.push(format!(
-                    "opened Chrome Web Store uBlock Origin in {bin} — click Add to Chrome, then re-run with --open"
+                    "opened uBlock Origin Lite store in {bin} — Add to Chrome, then Import the filter URL"
                 ));
+            }
+        }
+        if matches!(opts.app, BrowserApp::Firefox) {
+            if let Ok(bin) = open_in_app(BrowserApp::Firefox, UBO_FIREFOX_AMO) {
+                notes.push(format!("opened Firefox uBO AMO in {bin}"));
             }
         }
         notes.push(ubo_manual_steps(&subscribe_url));
     } else {
         notes.push(ubo_manual_steps(&subscribe_url));
         notes.push("tip: atur-proxy detector browser install --app chrome --open".into());
+        notes.push("tip: for full uBO scriptlets prefer --app firefox --open".into());
     }
 
     let mut st = status(opts);
@@ -473,12 +486,15 @@ fn chromium_policy_dirs() -> Vec<PathBuf> {
     .collect()
 }
 
-/// Classic uBlock Origin (MV2) — preferred for scriptlets.
+/// Classic uBlock Origin (MV2) — removed from Chrome Web Store in most regions.
 const UBO_CLASSIC_ID: &str = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
-/// uBlock Origin Lite (MV3) — limited scriptlet support vs classic.
+/// uBlock Origin Lite (MV3) — what Chrome Web Store still ships.
 const UBO_LITE_ID: &str = "ddkjiahejlhfcafjdjgjlokkedgbaioe";
-const UBO_CHROME_STORE: &str =
-    "https://chromewebstore.google.com/detail/ublock-origin/cjpalhdlnbpafiamejdnhcphjbkeiagm";
+/// Chrome: classic ID now 404s/`/error` — use Lite (or Firefox for full uBO).
+const UBO_CHROME_LITE_STORE: &str =
+    "https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafjdjgjlokkedgbaioe";
+const UBO_FIREFOX_AMO: &str = "https://addons.mozilla.org/firefox/addon/ublock-origin/";
+const UBO_GITHUB_INSTALL: &str = "https://github.com/gorhill/uBlock#installation";
 
 fn detect_chrome_ubo() -> Option<&'static str> {
     let home = home()?;
@@ -501,16 +517,17 @@ fn detect_chrome_ubo() -> Option<&'static str> {
 
 fn ubo_manual_steps(list_url: &str) -> String {
     format!(
-        "uBO steps: (1) install uBO if needed  (2) click the uBO toolbar icon → gears/Dashboard  \
-         (3) Filter lists → Import → paste  {list_url}  (4) Apply changes  \
-         (do NOT open chrome-extension:// links from file pages — Chrome blocks them)"
+        "after install: toolbar icon → Dashboard/Options → Filter lists → Import → paste {list_url} → Apply. \
+         Classic Chrome uBO store ID is dead (/error); use Lite on Chrome or full uBO on Firefox."
     )
 }
 
 fn subscribe_helper_html(list_url: &str, abp_link: &str) -> String {
     let list_esc = html_escape(list_url);
     let abp_esc = html_escape(abp_link);
-    let store_esc = html_escape(UBO_CHROME_STORE);
+    let lite_esc = html_escape(UBO_CHROME_LITE_STORE);
+    let amo_esc = html_escape(UBO_FIREFOX_AMO);
+    let gh_esc = html_escape(UBO_GITHUB_INSTALL);
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -529,19 +546,23 @@ fn subscribe_helper_html(list_url: &str, abp_link: &str) -> String {
 </style>
 </head>
 <body>
-  <h1>atur-ads → uBlock Origin</h1>
-  <p class="warn"><strong>Do not</strong> open <code>chrome-extension://…</code> links from this
-  page — Chrome shows <code>ERR_BLOCKED_BY_CLIENT</code>. Use the toolbar icon instead.</p>
+  <h1>atur-ads → install an ad blocker</h1>
+  <p class="warn">The classic Chrome Web Store listing
+  (<code>cjpalhdlnbpafiamejdnhcphjbkeiagm</code>) now redirects to
+  <strong>/error</strong> — Google removed MV2 uBlock Origin. Use Lite on Chrome,
+  or <strong>Firefox + full uBO</strong> for best YouTube scriptlet support.</p>
   <ol>
-    <li>Install <strong>uBlock Origin</strong> (button below) if the icon is missing from Chrome.</li>
-    <li>Click the <strong>uBO icon</strong> in the toolbar → <strong>gears</strong> (Dashboard).</li>
-    <li><strong>Filter lists</strong> → scroll to <strong>Import</strong> → paste URL → <strong>Apply changes</strong>.</li>
+    <li>Install one of the options below.</li>
+    <li>Open the extension’s <strong>Dashboard / Options</strong> from the toolbar icon (not a <code>chrome-extension://</code> link from this page).</li>
+    <li><strong>Filter lists</strong> → <strong>Import</strong> → paste the URL → Apply.</li>
   </ol>
   <p>
-    <a class="btn" href="{store_esc}">Install uBlock Origin (Chrome Web Store)</a>
-    <a class="btn secondary" href="{abp_esc}">Try abp: one-click</a>
+    <a class="btn" href="{lite_esc}">Chrome: uBlock Origin Lite</a>
+    <a class="btn" href="{amo_esc}">Firefox: uBlock Origin (full)</a>
+    <a class="btn secondary" href="{gh_esc}">GitHub install notes</a>
+    <a class="btn secondary" href="{abp_esc}">abp: one-click</a>
   </p>
-  <p class="muted">Filter list URL (Ctrl+V into Import — also copied to clipboard when possible):</p>
+  <p class="muted">Filter list URL:</p>
   <textarea readonly onclick="this.select()">{list_esc}</textarea>
 </body>
 </html>

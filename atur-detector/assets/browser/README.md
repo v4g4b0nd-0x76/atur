@@ -32,14 +32,22 @@ atur-proxy detector browser uninstall
 
 ### Subscribe the filter (required for YT DOM/scriptlet ads)
 
-1. Install **uBlock Origin**.
-2. Open **Dashboard → Filter lists → Import** (or “Import from URL”).
-3. Paste:
-   `https://github.com/v4g4b0nd-0x76/atur/releases/download/detector-latest/atur-ads.txt`
-4. Apply changes.
+**Chrome:** classic uBO (`cjpalhdlnbpafiamejdnhcphjbkeiagm`) is **gone** from the
+Web Store (`…/error`). Use **uBlock Origin Lite**, or better for YouTube scriptlets:
+**Firefox + full uBO**.
 
-Do **not** rely on `subscribe.adblockplus.org` — that bounce host is often NXDOMAIN.
-Prefer the `abp:subscribe?…` link from `subscribe.html` or manual Import.
+| Browser | Install |
+|---------|---------|
+| Chrome | [uBlock Origin Lite](https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafjdjgjlokkedgbaioe) |
+| Firefox | [uBlock Origin](https://addons.mozilla.org/firefox/addon/ublock-origin/) |
+| Any | [GitHub install notes](https://github.com/gorhill/uBlock#installation) |
+
+Then: toolbar icon → Dashboard/Options → **Filter lists → Import** → paste:
+
+`https://github.com/v4g4b0nd-0x76/atur/releases/download/detector-latest/atur-ads.txt`
+
+Do **not** open `chrome-extension://…` from a `file://` helper page (Chrome blocks it).
+Do **not** use `subscribe.adblockplus.org` (often NXDOMAIN).
 
 Honesty: Chrome will not silently force-install extensions. The CLI deploys the
 filter file, userscripts (when a manager folder exists), a local subscribe helper,
