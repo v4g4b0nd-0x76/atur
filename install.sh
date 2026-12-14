@@ -1,5 +1,6 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Install atur-proxy from GitHub Releases.
+# POSIX sh (works with `curl … | sh` on dash).
 #
 #   curl -fsSL https://github.com/v4g4b0nd-0x76/atur/releases/latest/download/install.sh | sh
 #   wget -qO- https://github.com/v4g4b0nd-0x76/atur/releases/latest/download/install.sh | sh
@@ -11,7 +12,7 @@
 #   INSTALL_DIR    install directory (default: ~/.local/bin)
 #   ATUR_DRY_RUN   if set, print actions only
 
-set -euo pipefail
+set -eu
 
 REPO="${ATUR_REPO:-v4g4b0nd-0x76/atur}"
 BIN="${ATUR_BIN:-atur-proxy}"
@@ -28,72 +29,77 @@ need_cmd() {
 }
 
 download() {
-  local url="$1" out="$2"
+  _url="$1"
+  _out="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --proto '=https' --tlsv1.2 "$url" -o "$out"
+    curl -fsSL --proto '=https' --tlsv1.2 "$_url" -o "$_out"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$out" "$url"
+    wget -qO "$_out" "$_url"
   else
     die "need curl or wget"
   fi
 }
 
 http_get() {
-  local url="$1"
+  _url="$1"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --proto '=https' --tlsv1.2 "$url"
+    curl -fsSL --proto '=https' --tlsv1.2 "$_url"
   else
-    wget -qO- "$url"
+    wget -qO- "$_url"
   fi
 }
 
 detect_target() {
-  local os arch
-  os="$(uname -s)"
-  arch="$(uname -m)"
-  case "$os" in
+  _os="$(uname -s)"
+  _arch="$(uname -m)"
+  case "$_os" in
     Linux)
-      case "$arch" in
-        x86_64 | amd64) echo "x86_64-unknown-linux-gnu" ;;
-        aarch64 | arm64) echo "aarch64-unknown-linux-gnu" ;;
-        *) die "unsupported Linux arch: $arch" ;;
+      case "$_arch" in
+        x86_64|amd64) echo "x86_64-unknown-linux-gnu" ;;
+        aarch64|arm64) echo "aarch64-unknown-linux-gnu" ;;
+        *) die "unsupported Linux arch: $_arch" ;;
       esac
       ;;
     Darwin)
-      case "$arch" in
+      case "$_arch" in
         x86_64) echo "x86_64-apple-darwin" ;;
-        arm64 | aarch64) echo "aarch64-apple-darwin" ;;
-        *) die "unsupported macOS arch: $arch" ;;
+        arm64|aarch64) echo "aarch64-apple-darwin" ;;
+        *) die "unsupported macOS arch: $_arch" ;;
       esac
       ;;
     *)
-      die "unsupported OS: $os (Linux and macOS only)"
+      die "unsupported OS: $_os (Linux and macOS only)"
       ;;
   esac
 }
 
 resolve_version() {
-  if [[ -n "$VERSION_IN" ]]; then
-    local v="$VERSION_IN"
-    [[ "$v" == v* ]] || v="v${v}"
-    echo "$v"
+  if [ -n "$VERSION_IN" ]; then
+    _v="$VERSION_IN"
+    case "$_v" in
+      v*) ;;
+      *) _v="v${_v}" ;;
+    esac
+    echo "$_v"
     return
   fi
-  # Prefer GitHub API; fall back to redirect from /releases/latest
-  local tag
-  if tag="$(http_get "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
+
+  _tag=""
+  if _tag="$(http_get "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
     | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-    | head -1)" && [[ -n "$tag" ]]; then
-    echo "$tag"
+    | head -1)" && [ -n "$_tag" ]; then
+    echo "$_tag"
     return
   fi
-  # Redirect Location: .../tag/vX.Y.Z
+
   if command -v curl >/dev/null 2>&1; then
-    tag="$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+    _tag="$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
       "https://github.com/${REPO}/releases/latest" || true)"
-    tag="${tag##*/}"
-    [[ -n "$tag" && "$tag" != latest ]] || die "could not resolve latest release for ${REPO}"
-    echo "$tag"
+    _tag="${_tag##*/}"
+    if [ -z "$_tag" ] || [ "$_tag" = "latest" ]; then
+      die "could not resolve latest release for ${REPO}"
+    fi
+    echo "$_tag"
     return
   fi
   die "could not resolve latest release (install curl, or set ATUR_VERSION)"
@@ -101,74 +107,71 @@ resolve_version() {
 
 main() {
   bold "atur installer"
-  local target version ver_num asset url tmp
-  target="$(detect_target)"
-  version="$(resolve_version)"
-  ver_num="${version#v}"
-  asset="${BIN}-${ver_num}-${target}.tar.gz"
-  url="https://github.com/${REPO}/releases/download/${version}/${asset}"
+  _target="$(detect_target)"
+  _version="$(resolve_version)"
+  _ver_num="${_version#v}"
+  _asset="${BIN}-${_ver_num}-${_target}.tar.gz"
+  _url="https://github.com/${REPO}/releases/download/${_version}/${_asset}"
 
   info "repo:    ${REPO}"
-  info "version: ${version}"
-  info "target:  ${target}"
-  info "asset:   ${asset}"
+  info "version: ${_version}"
+  info "target:  ${_target}"
+  info "asset:   ${_asset}"
   info "dest:    ${INSTALL_DIR}/${BIN}"
 
-  if [[ -n "$DRY_RUN" ]]; then
-    info "dry-run: would download ${url}"
+  if [ -n "$DRY_RUN" ]; then
+    info "dry-run: would download ${_url}"
     exit 0
   fi
 
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
+  _tmp="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap 'rm -rf "$_tmp"' EXIT
 
   info "downloading…"
-  download "$url" "${tmp}/${asset}"
+  download "$_url" "${_tmp}/${_asset}"
 
-  # Optional checksum verify when sidecar exists
-  if download "${url}.sha256" "${tmp}/${asset}.sha256" 2>/dev/null; then
+  if download "${_url}.sha256" "${_tmp}/${_asset}.sha256" 2>/dev/null; then
     info "verifying sha256…"
     if command -v sha256sum >/dev/null 2>&1; then
-      (cd "$tmp" && sha256sum -c "${asset}.sha256")
+      (cd "$_tmp" && sha256sum -c "${_asset}.sha256")
     elif command -v shasum >/dev/null 2>&1; then
-      local expect actual
-      expect="$(awk '{print $1}' "${tmp}/${asset}.sha256")"
-      actual="$(shasum -a 256 "${tmp}/${asset}" | awk '{print $1}')"
-      [[ "$expect" == "$actual" ]] || die "sha256 mismatch"
+      _expect="$(awk '{print $1}' "${_tmp}/${_asset}.sha256")"
+      _actual="$(shasum -a 256 "${_tmp}/${_asset}" | awk '{print $1}')"
+      [ "$_expect" = "$_actual" ] || die "sha256 mismatch"
     fi
   else
     info "no .sha256 sidecar (skipping verify)"
   fi
 
   info "extracting…"
-  tar -xzf "${tmp}/${asset}" -C "$tmp"
-  local extracted
-  extracted="$(find "$tmp" -type f -name "$BIN" | head -1)"
-  [[ -n "$extracted" && -f "$extracted" ]] || die "binary ${BIN} not found in archive"
+  tar -xzf "${_tmp}/${_asset}" -C "$_tmp"
+  _extracted="$(find "$_tmp" -type f -name "$BIN" | head -1)"
+  [ -n "$_extracted" ] && [ -f "$_extracted" ] || die "binary ${BIN} not found in archive"
 
   mkdir -p "$INSTALL_DIR"
-  install -m 755 "$extracted" "${INSTALL_DIR}/${BIN}"
+  install -m 755 "$_extracted" "${INSTALL_DIR}/${BIN}"
 
-  # Sample config next to binary if missing in cwd / config home
-  local sample
-  sample="$(find "$tmp" -type f -name 'conf.sample.toml' | head -1 || true)"
-  if [[ -n "$sample" ]]; then
-    local cfg_dir="${XDG_CONFIG_HOME:-$HOME/.config}/atur"
-    mkdir -p "$cfg_dir"
-    if [[ ! -f "${cfg_dir}/atur.toml" && ! -f "${cfg_dir}/conf.sample.toml" ]]; then
-      cp "$sample" "${cfg_dir}/conf.sample.toml"
-      info "sample config → ${cfg_dir}/conf.sample.toml"
+  _sample="$(find "$_tmp" -type f -name 'conf.sample.toml' | head -1 || true)"
+  if [ -n "$_sample" ]; then
+    _cfg_dir="${XDG_CONFIG_HOME:-$HOME/.config}/atur"
+    mkdir -p "$_cfg_dir"
+    if [ ! -f "${_cfg_dir}/atur.toml" ] && [ ! -f "${_cfg_dir}/conf.sample.toml" ]; then
+      cp "$_sample" "${_cfg_dir}/conf.sample.toml"
+      info "sample config → ${_cfg_dir}/conf.sample.toml"
     fi
   fi
 
   bold "installed ${INSTALL_DIR}/${BIN}"
-  if ! printenv PATH | tr ':' '\n' | grep -qx "$INSTALL_DIR"; then
-    info "add to PATH:"
-    printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
-  fi
+  case ":${PATH}:" in
+    *":${INSTALL_DIR}:"*) ;;
+    *)
+      info "add to PATH:"
+      printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
+      ;;
+  esac
   info "try: ${BIN} --help"
   info "     ${BIN} sysproxy app set browser --http http://127.0.0.1:8080"
 }
 
 main "$@"
-
