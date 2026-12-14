@@ -148,7 +148,7 @@ impl Default for DetectorConfig {
 pub struct BrowserCompanionConf {
     #[serde(default)]
     pub auto_install: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub open_subscribe: bool,
     #[serde(default = "default_true")]
     pub userscripts: bool,
@@ -160,7 +160,7 @@ impl Default for BrowserCompanionConf {
     fn default() -> Self {
         Self {
             auto_install: false,
-            open_subscribe: true,
+            open_subscribe: false,
             userscripts: true,
             managed_policy: true,
         }

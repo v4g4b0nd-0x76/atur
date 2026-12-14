@@ -101,6 +101,7 @@ on_error = "allow"
 
 [detector.browser]
 auto_install = false
-open_subscribe = true
+# open local subscribe helper (abp: protocol). Prefer manual uBO Import if unsure.
+open_subscribe = false
 userscripts = true
 managed_policy = true

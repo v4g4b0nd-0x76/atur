@@ -51,7 +51,18 @@ pub fn default_subscribe_url(feed_base: &str) -> String {
     format!("{base}/atur-ads.txt")
 }
 
+/// Extension protocol handler (no DNS). Works with uBlock Origin / AdGuard / ABP
+/// when the extension has registered the `abp:` scheme.
 pub fn abp_subscribe_link(list_url: &str) -> String {
+    format!(
+        "abp:subscribe?location={}&title=atur-ads",
+        urlencoding_lite(list_url)
+    )
+}
+
+/// Deprecated HTTP bounce host — often NXDOMAIN; kept only for docs/migration notes.
+#[deprecated(note = "use abp_subscribe_link; subscribe.adblockplus.org is unreliable")]
+pub fn abp_subscribe_http_link(list_url: &str) -> String {
     format!(
         "https://subscribe.adblockplus.org/?location={}&title=atur-ads",
         urlencoding_lite(list_url)
@@ -104,7 +115,9 @@ impl Default for InstallOpts {
         Self {
             app: BrowserApp::All,
             dry_run: false,
-            open_subscribe: true,
+            // Default off: the old subscribe.adblockplus.org bounce is often NXDOMAIN.
+            // Use --open to try the local abp: helper page.
+            open_subscribe: false,
             userscripts: true,
             managed_policy: true,
             feed_base: crate::pack::DEFAULT_FEED_URL.into(),
@@ -118,10 +131,14 @@ pub fn status(opts: &InstallOpts) -> BrowserStatus {
     let filter = assets.join("filters").join("atur-ads.txt");
     let subscribe_url = default_subscribe_url(&opts.feed_base);
     let mut notes = Vec::new();
+    notes.push(format!("filter list URL: {subscribe_url}"));
     notes.push(format!(
-        "uBO subscribe link: {}",
+        "one-click (abp: protocol): {}",
         abp_subscribe_link(&subscribe_url)
     ));
+    notes.push(
+        "uBO manual: Dashboard → Filter lists → Import → paste the filter list URL above".into(),
+    );
     if filter.is_file() {
         notes.push(format!("local filter: {}", filter.display()));
     } else {
@@ -169,8 +186,12 @@ pub fn install(opts: &InstallOpts) -> Result<BrowserStatus, BrowserError> {
     let mut notes = Vec::new();
     let subscribe_url = default_subscribe_url(&opts.feed_base);
     let abp = abp_subscribe_link(&subscribe_url);
-    notes.push(format!("subscribe URL: {subscribe_url}"));
-    notes.push(format!("ABP one-click: {abp}"));
+    notes.push(format!("filter list URL: {subscribe_url}"));
+    notes.push(format!("one-click (abp:): {abp}"));
+    notes.push(
+        "uBO: open Dashboard → Filter lists → Import / “Import from URL” → paste filter list URL"
+            .into(),
+    );
 
     // Drop a local copy under ~/.local/share/atur/filters for offline subscribe.
     let share = share_dir().join("filters");
@@ -254,7 +275,11 @@ pub fn install(opts: &InstallOpts) -> Result<BrowserStatus, BrowserError> {
         let note_dir = share_dir().join("browser");
         let note = note_dir.join("FIREFOX-SUBSCRIBE.txt");
         let content = format!(
-            "atur-detector browser companion\n\n1. Install uBlock Origin\n2. Open: {abp}\n   or Dashboard → Filter lists → Import → {subscribe_url}\n"
+            "atur-detector browser companion\n\n\
+             1. Install uBlock Origin (or AdGuard)\n\
+             2. Dashboard → Filter lists → Import from URL:\n   {subscribe_url}\n\
+             3. Or open the local helper page and click Subscribe:\n   (see subscribe.html under share/atur/browser/)\n\
+             4. Protocol link (if your browser handles abp:):\n   {abp}\n"
         );
         if opts.dry_run {
             notes.push(format!("dry-run: write {}", note.display()));
@@ -265,9 +290,30 @@ pub fn install(opts: &InstallOpts) -> Result<BrowserStatus, BrowserError> {
         }
     }
 
+    // Local HTML uses abp: (extension handler) — avoids dead subscribe.adblockplus.org DNS.
+    let helper = share_dir().join("browser").join("subscribe.html");
+    if !opts.dry_run {
+        fs::create_dir_all(helper.parent().unwrap())?;
+        fs::write(&helper, subscribe_helper_html(&subscribe_url, &abp))?;
+        notes.push(format!("subscribe helper → {}", helper.display()));
+    }
+
     if opts.open_subscribe && !opts.dry_run {
-        let _ = open_url(&abp);
-        notes.push("attempted to open ABP subscribe link".into());
+        let file_url = format!("file://{}", helper.display());
+        match open_url(&file_url) {
+            Ok(()) => notes.push("opened local subscribe helper (click Subscribe in the page)".into()),
+            Err(_) => {
+                let _ = open_url(&abp);
+                notes.push(
+                    "could not open helper; try pasting the filter list URL into uBO Import".into(),
+                );
+            }
+        }
+    } else {
+        notes.push(
+            "tip: atur-proxy detector browser install --open  # opens local subscribe helper"
+                .into(),
+        );
     }
 
     let mut st = status(opts);
@@ -379,14 +425,53 @@ fn chromium_policy_dirs() -> Vec<PathBuf> {
     .collect()
 }
 
+fn subscribe_helper_html(list_url: &str, abp_link: &str) -> String {
+    let list_esc = html_escape(list_url);
+    let abp_esc = html_escape(abp_link);
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>atur-ads — subscribe</title>
+<style>
+  body {{ font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }}
+  a.btn {{ display: inline-block; margin: 1rem 0; padding: 0.75rem 1.25rem; background: #1a1a1a; color: #fff; text-decoration: none; border-radius: 6px; }}
+  code {{ word-break: break-all; }}
+  .muted {{ color: #555; font-size: 0.95rem; }}
+</style>
+</head>
+<body>
+  <h1>atur-ads</h1>
+  <p>Click <strong>Subscribe</strong> if uBlock Origin / AdGuard / ABP is installed
+  (uses the <code>abp:</code> protocol — no external DNS).</p>
+  <p><a class="btn" href="{abp_esc}">Subscribe with ad blocker</a></p>
+  <p class="muted">If that does nothing, open uBO → <em>Dashboard</em> →
+  <em>Filter lists</em> → <em>Import</em> and paste:</p>
+  <p><code>{list_esc}</code></p>
+</body>
+</html>
+"#
+    )
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 fn open_url(url: &str) -> Result<(), BrowserError> {
     let status = std::process::Command::new("xdg-open").arg(url).status();
     match status {
         Ok(s) if s.success() => Ok(()),
         _ => {
-            // macOS
-            let _ = std::process::Command::new("open").arg(url).status();
-            Ok(())
+            let status = std::process::Command::new("open").arg(url).status();
+            match status {
+                Ok(s) if s.success() => Ok(()),
+                _ => Err(BrowserError::Msg(format!("could not open URL: {url}"))),
+            }
         }
     }
 }
