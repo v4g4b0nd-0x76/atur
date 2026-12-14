@@ -326,22 +326,24 @@ pub fn install(opts: &InstallOpts) -> Result<BrowserStatus, BrowserError> {
     }
 
     if matches!(opts.app, BrowserApp::Chrome | BrowserApp::All) {
-        match detect_chrome_ubo() {
+        match detect_chrome_blocker() {
             Some(ext) => notes.push(format!(
-                "detected {ext} in Chrome — toolbar icon → Dashboard/Options → Import filter URL"
+                "detected {ext} in Chrome — use its toolbar icon → Options/Dashboard → Import custom filter list"
             )),
             None => {
                 notes.push(
-                    "no uBO/uBOL in Chrome profile (classic Web Store listing is gone /error)"
+                    "no known blocker in Chrome profile (uBO classic/Lite detail pages often /error here)"
                         .into(),
                 );
-                notes.push(format!("Chrome option: uBlock Origin Lite → {UBO_CHROME_LITE_STORE}"));
                 notes.push(format!(
-                    "best for YT scriptlets: Firefox + full uBO → {UBO_FIREFOX_AMO}"
+                    "Chrome: open Web Store search (not /detail ID): {UBO_CHROME_STORE_SEARCH}"
                 ));
-                notes.push(format!("other installs: {UBO_GITHUB_INSTALL}"));
+                notes.push(format!("or GitHub uBOL: {UBOL_GITHUB}"));
             }
         }
+        notes.push(format!(
+            "recommended for YT scriptlets: Firefox + full uBO → {UBO_FIREFOX_AMO}"
+        ));
     }
 
     if opts.open_subscribe && !opts.dry_run {
@@ -355,13 +357,17 @@ pub fn install(opts: &InstallOpts) -> Result<BrowserStatus, BrowserError> {
                 ));
             }
         }
-        // Never open chrome-extension:// or the dead classic store ID (/error).
-        if matches!(opts.app, BrowserApp::Chrome | BrowserApp::All)
-            && detect_chrome_ubo().is_none()
-        {
-            if let Ok(bin) = open_in_app(BrowserApp::Chrome, UBO_CHROME_LITE_STORE) {
+        // Chrome: never open /detail/…/extensionId (region → empty-title /error).
+        // Open Web Store *search* instead, or skip if a blocker is already installed.
+        if matches!(opts.app, BrowserApp::Chrome | BrowserApp::All) {
+            if detect_chrome_blocker().is_some() {
+                notes.push(
+                    "blocker already installed — do not need Web Store; Import the filter URL from the toolbar"
+                        .into(),
+                );
+            } else if let Ok(bin) = open_in_app(BrowserApp::Chrome, UBO_CHROME_STORE_SEARCH) {
                 notes.push(format!(
-                    "opened uBlock Origin Lite store in {bin} — Add to Chrome, then Import the filter URL"
+                    "opened Chrome Web Store search in {bin} — install “uBlock Origin Lite”, then Import"
                 ));
             }
         }
@@ -490,44 +496,71 @@ fn chromium_policy_dirs() -> Vec<PathBuf> {
 const UBO_CLASSIC_ID: &str = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
 /// uBlock Origin Lite (MV3) — what Chrome Web Store still ships.
 const UBO_LITE_ID: &str = "ddkjiahejlhfcafjdjgjlokkedgbaioe";
-/// Chrome: classic ID now 404s/`/error` — use Lite (or Firefox for full uBO).
-const UBO_CHROME_LITE_STORE: &str =
-    "https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafjdjgjlokkedgbaioe";
+/// Direct `/detail/…/ddkj…` often lands on empty-title/error by region — use search.
+const UBO_CHROME_STORE_SEARCH: &str =
+    "https://chromewebstore.google.com/search/uBlock%20Origin%20Lite";
+const ADGUARD_CHROME_STORE_SEARCH: &str =
+    "https://chromewebstore.google.com/search/AdGuard%20AdBlocker";
 const UBO_FIREFOX_AMO: &str = "https://addons.mozilla.org/firefox/addon/ublock-origin/";
 const UBO_GITHUB_INSTALL: &str = "https://github.com/gorhill/uBlock#installation";
+const UBOL_GITHUB: &str = "https://github.com/uBlockOrigin/uBOL-home#installation";
+/// Eyeo AdBlock — still listed in many regions; user already has this ID in profile often.
+const ADBLOCK_ID: &str = "gighmmpiobklfepjocnamgkkbiglidom";
+const ADGUARD_ID: &str = "bgnkhhnnamicmhlomaajoelncmijclbj";
 
-fn detect_chrome_ubo() -> Option<&'static str> {
-    let home = home()?;
-    let roots = [
-        home.join(".config/google-chrome/Default/Extensions"),
-        home.join(".config/google-chrome/Profile 1/Extensions"),
-        home.join(".config/chromium/Default/Extensions"),
-        home.join(".config/BraveSoftware/Brave-Browser/Default/Extensions"),
-    ];
-    for root in roots {
-        if root.join(UBO_CLASSIC_ID).is_dir() {
-            return Some("uBlock Origin (classic)");
-        }
-        if root.join(UBO_LITE_ID).is_dir() {
-            return Some("uBlock Origin Lite");
-        }
+fn chrome_extension_roots() -> Vec<PathBuf> {
+    let Some(home) = home() else {
+        return Vec::new();
+    };
+    [
+        "google-chrome/Default/Extensions",
+        "google-chrome/Profile 1/Extensions",
+        "chromium/Default/Extensions",
+        "BraveSoftware/Brave-Browser/Default/Extensions",
+    ]
+    .into_iter()
+    .map(|p| home.join(".config").join(p))
+    .filter(|p| p.is_dir())
+    .collect()
+}
+
+fn chrome_has_extension(id: &str) -> bool {
+    chrome_extension_roots()
+        .iter()
+        .any(|root| root.join(id).is_dir())
+}
+
+fn detect_chrome_blocker() -> Option<&'static str> {
+    if chrome_has_extension(UBO_CLASSIC_ID) {
+        return Some("uBlock Origin (classic)");
+    }
+    if chrome_has_extension(UBO_LITE_ID) {
+        return Some("uBlock Origin Lite");
+    }
+    if chrome_has_extension(ADGUARD_ID) {
+        return Some("AdGuard");
+    }
+    if chrome_has_extension(ADBLOCK_ID) {
+        return Some("AdBlock");
     }
     None
 }
 
 fn ubo_manual_steps(list_url: &str) -> String {
     format!(
-        "after install: toolbar icon → Dashboard/Options → Filter lists → Import → paste {list_url} → Apply. \
-         Classic Chrome uBO store ID is dead (/error); use Lite on Chrome or full uBO on Firefox."
+        "Import: toolbar icon → Options/Dashboard → custom/filter lists → Import → paste {list_url} → Apply. \
+         Chrome /detail/uBO links often /error — use Web Store search or Firefox AMO."
     )
 }
 
 fn subscribe_helper_html(list_url: &str, abp_link: &str) -> String {
     let list_esc = html_escape(list_url);
     let abp_esc = html_escape(abp_link);
-    let lite_esc = html_escape(UBO_CHROME_LITE_STORE);
+    let search_esc = html_escape(UBO_CHROME_STORE_SEARCH);
+    let adg_esc = html_escape(ADGUARD_CHROME_STORE_SEARCH);
     let amo_esc = html_escape(UBO_FIREFOX_AMO);
     let gh_esc = html_escape(UBO_GITHUB_INSTALL);
+    let ubol_gh = html_escape(UBOL_GITHUB);
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -546,20 +579,22 @@ fn subscribe_helper_html(list_url: &str, abp_link: &str) -> String {
 </style>
 </head>
 <body>
-  <h1>atur-ads → install an ad blocker</h1>
-  <p class="warn">The classic Chrome Web Store listing
-  (<code>cjpalhdlnbpafiamejdnhcphjbkeiagm</code>) now redirects to
-  <strong>/error</strong> — Google removed MV2 uBlock Origin. Use Lite on Chrome,
-  or <strong>Firefox + full uBO</strong> for best YouTube scriptlet support.</p>
+  <h1>atur-ads → Chrome / Firefox</h1>
+  <p class="warn">Chrome Web Store <strong>/detail/…/extensionId</strong> pages for uBlock
+  often show <code>/error</code> or an empty title in some regions. Do <strong>not</strong>
+  use those direct IDs. Use <strong>Web Store search</strong>, or install full uBO on
+  <strong>Firefox</strong> (best for YouTube scriptlets).</p>
   <ol>
-    <li>Install one of the options below.</li>
-    <li>Open the extension’s <strong>Dashboard / Options</strong> from the toolbar icon (not a <code>chrome-extension://</code> link from this page).</li>
-    <li><strong>Filter lists</strong> → <strong>Import</strong> → paste the URL → Apply.</li>
+    <li>If you already have AdBlock / AdGuard / uBOL: skip install — open it from the toolbar.</li>
+    <li>Otherwise use a button below (search pages, not broken detail IDs).</li>
+    <li>Options → Import custom list → paste URL → Apply.</li>
   </ol>
   <p>
-    <a class="btn" href="{lite_esc}">Chrome: uBlock Origin Lite</a>
+    <a class="btn" href="{search_esc}">Chrome: search “uBlock Origin Lite”</a>
+    <a class="btn secondary" href="{adg_esc}">Chrome: search AdGuard</a>
     <a class="btn" href="{amo_esc}">Firefox: uBlock Origin (full)</a>
-    <a class="btn secondary" href="{gh_esc}">GitHub install notes</a>
+    <a class="btn secondary" href="{ubol_gh}">uBOL via GitHub</a>
+    <a class="btn secondary" href="{gh_esc}">uBO GitHub</a>
     <a class="btn secondary" href="{abp_esc}">abp: one-click</a>
   </p>
   <p class="muted">Filter list URL:</p>

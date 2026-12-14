@@ -32,15 +32,15 @@ atur-proxy detector browser uninstall
 
 ### Subscribe the filter (required for YT DOM/scriptlet ads)
 
-**Chrome:** classic uBO (`cjpalhdlnbpafiamejdnhcphjbkeiagm`) is **gone** from the
-Web Store (`…/error`). Use **uBlock Origin Lite**, or better for YouTube scriptlets:
-**Firefox + full uBO**.
+**Chrome:** direct `/detail/…/extensionId` links for uBO often open `/error` or an
+empty page by region. Prefer **Web Store search**, or **Firefox + full uBO** for
+YouTube scriptlets.
 
 | Browser | Install |
 |---------|---------|
-| Chrome | [uBlock Origin Lite](https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafjdjgjlokkedgbaioe) |
+| Chrome | [Search: uBlock Origin Lite](https://chromewebstore.google.com/search/uBlock%20Origin%20Lite) |
 | Firefox | [uBlock Origin](https://addons.mozilla.org/firefox/addon/ublock-origin/) |
-| Any | [GitHub install notes](https://github.com/gorhill/uBlock#installation) |
+| Chrome (manual) | [uBOL GitHub](https://github.com/uBlockOrigin/uBOL-home#installation) |
 
 Then: toolbar icon → Dashboard/Options → **Filter lists → Import** → paste:
 
