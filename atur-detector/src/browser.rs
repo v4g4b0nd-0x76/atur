@@ -47,7 +47,8 @@ pub fn browser_assets_root(pack_root: Option<&Path>) -> PathBuf {
 
 pub fn default_subscribe_url(feed_base: &str) -> String {
     let base = feed_base.trim_end_matches('/');
-    format!("{base}/browser/filters/atur-ads.txt")
+    // GitHub Releases flatten asset paths — CI uploads as `atur-ads.txt` at tag root.
+    format!("{base}/atur-ads.txt")
 }
 
 pub fn abp_subscribe_link(list_url: &str) -> String {

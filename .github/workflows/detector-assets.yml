@@ -61,9 +61,9 @@ jobs:
           print("pack_version=", m.get("pack_version"))
           PY
           if [[ -f "${WORK}/pack/browser/filters/atur-ads.txt" ]]; then
-            cp "${WORK}/pack/browser/filters/atur-ads.txt" "${PUB}/browser/filters/atur-ads.txt"
+            cp "${WORK}/pack/browser/filters/atur-ads.txt" "${PUB}/atur-ads.txt"
           else
-            cp atur-detector/assets/browser/filters/atur-ads.txt "${PUB}/browser/filters/atur-ads.txt"
+            cp atur-detector/assets/browser/filters/atur-ads.txt "${PUB}/atur-ads.txt"
           fi
           {
             echo "pub=${PUB}"
@@ -72,6 +72,7 @@ jobs:
           echo "### Detector pack" >> "$GITHUB_STEP_SUMMARY"
           echo "- version: \`${VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- sha256: \`${SHA}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- filter: \`…/detector-latest/atur-ads.txt\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish rolling detector-latest
         uses: softprops/action-gh-release@v2
@@ -83,10 +84,14 @@ jobs:
           body: |
             Rolling detector asset pack (auto-updated daily).
             Not a binary release — see `v*` tags for atur-proxy builds.
+
+            - manifest: …/detector-latest/manifest.json
+            - pack: …/detector-latest/atur-detector-pack.tar.gz
+            - uBO filter: …/detector-latest/atur-ads.txt
           files: |
             ${{ steps.pack.outputs.pub }}/manifest.json
             ${{ steps.pack.outputs.pub }}/atur-detector-pack.tar.gz
             ${{ steps.pack.outputs.pub }}/atur-detector-pack.tar.gz.sha256
-            ${{ steps.pack.outputs.pub }}/browser/filters/atur-ads.txt
+            ${{ steps.pack.outputs.pub }}/atur-ads.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

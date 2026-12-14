@@ -16,7 +16,9 @@ These files are the **L1** layer: filter lists + userscripts installed via
 
 After the daily pack publish:
 
-`https://github.com/v4g4b0nd-0x76/atur/releases/download/detector-latest/browser/filters/atur-ads.txt`
+`https://github.com/v4g4b0nd-0x76/atur/releases/download/detector-latest/atur-ads.txt`
+
+(GitHub Releases flatten paths; the file lives at the tag root as `atur-ads.txt`.)
 
 ## Install
 

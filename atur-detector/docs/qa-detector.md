@@ -16,8 +16,9 @@ Automated runner: `./scripts/qa-detector.sh` (writes `/tmp/atur-detector-qa-repo
 | 8 | `detector status` | — | — | ✓ | pack_version / categories |
 | 9 | `detector browser status/install --dry-run` | — | — | ✓ | subscribe URL printed |
 | 10 | `pack-assets` | — | — | bin | tarball + manifest |
-| 11 | `detector update` | — | — | ✓ | OK once `detector-latest` exists; else skip |
-| 12 | Assets CI | — | — | GH Actions | Workflow builds pack, publishes rolling release |
+| 11 | `detector update` | — | — | ✓ | Pulls `manifest.json` + pack from `detector-latest` |
+| 12 | Filter subscribe URL | — | — | ✓ | `…/detector-latest/atur-ads.txt` (flat release asset) |
+| 13 | Assets CI | — | — | GH Actions | Workflow builds pack, publishes rolling release |
 
 ## Deploy checklist
 
