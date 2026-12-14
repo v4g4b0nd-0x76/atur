@@ -168,7 +168,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "atur-detector"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "arc-swap",
  "bitflags",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "atur-proxy"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "anstream 0.6.21",
  "anstyle",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "atur-tracker"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "chrono",
  "etherparse",
