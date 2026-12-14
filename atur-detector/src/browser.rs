@@ -315,17 +315,42 @@ pub fn install(opts: &InstallOpts) -> Result<BrowserStatus, BrowserError> {
         notes.push(format!("subscribe helper → {}", helper.display()));
     }
 
+    // Best-effort: copy filter URL to clipboard for one-paste into uBO Import.
+    if !opts.dry_run {
+        match copy_to_clipboard(&subscribe_url) {
+            Ok(tool) => notes.push(format!(
+                "copied filter URL to clipboard via {tool} — paste into uBO Import"
+            )),
+            Err(_) => notes.push("clipboard copy skipped (install wl-copy or xclip for one-paste)".into()),
+        }
+    }
+
     if opts.open_subscribe && !opts.dry_run {
         let file_url = format!("file://{}", helper.display());
         match open_in_app(opts.app, &file_url) {
             Ok(bin) => notes.push(format!(
-                "opened subscribe helper in {bin} (click Subscribe on the page)"
+                "opened subscribe helper in {bin}"
             )),
             Err(e) => {
                 notes.push(format!("open failed ({e}); open manually: {}", helper.display()));
             }
         }
+        // Chrome/Chromium: also open uBO Filter lists tab when the store extension is present.
+        if matches!(opts.app, BrowserApp::Chrome | BrowserApp::All) {
+            let dash = ubo_chrome_filters_dashboard();
+            if let Ok(bin) = open_in_app(BrowserApp::Chrome, &dash) {
+                notes.push(format!(
+                    "opened uBO Filter lists in {bin} — scroll to Import, Ctrl+V, Apply changes"
+                ));
+            } else {
+                notes.push(format!(
+                    "uBO dashboard (Chrome store ID): {dash}"
+                ));
+            }
+        }
+        notes.push(ubo_manual_steps(&subscribe_url));
     } else {
+        notes.push(ubo_manual_steps(&subscribe_url));
         notes.push(
             "tip: atur-proxy detector browser install --app chrome --open".into(),
         );
@@ -440,9 +465,24 @@ fn chromium_policy_dirs() -> Vec<PathBuf> {
     .collect()
 }
 
+fn ubo_chrome_filters_dashboard() -> String {
+    // Chrome Web Store uBlock Origin ID (stable).
+    "chrome-extension://cjpalhdlnbpafiamejdnhcphjbkeiagm/dashboard.html#3p-filters.html"
+        .into()
+}
+
+fn ubo_manual_steps(list_url: &str) -> String {
+    format!(
+        "uBO steps: (1) click uBO icon → gears/Dashboard  (2) Filter lists  \
+         (3) scroll to Import → paste  {list_url}  (4) Apply changes"
+    )
+}
+
 fn subscribe_helper_html(list_url: &str, abp_link: &str) -> String {
     let list_esc = html_escape(list_url);
     let abp_esc = html_escape(abp_link);
+    let dash = ubo_chrome_filters_dashboard();
+    let dash_esc = html_escape(&dash);
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -450,20 +490,28 @@ fn subscribe_helper_html(list_url: &str, abp_link: &str) -> String {
 <meta charset="utf-8"/>
 <title>atur-ads — subscribe</title>
 <style>
-  body {{ font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }}
-  a.btn {{ display: inline-block; margin: 1rem 0; padding: 0.75rem 1.25rem; background: #1a1a1a; color: #fff; text-decoration: none; border-radius: 6px; }}
-  code {{ word-break: break-all; }}
+  body {{ font-family: system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }}
+  a.btn {{ display: inline-block; margin: 0.5rem 0.5rem 0.5rem 0; padding: 0.75rem 1.25rem; background: #1a1a1a; color: #fff; text-decoration: none; border-radius: 6px; }}
+  a.btn.secondary {{ background: #444; }}
+  code, textarea {{ word-break: break-all; font-size: 0.9rem; }}
+  textarea {{ width: 100%; min-height: 3.5rem; }}
   .muted {{ color: #555; font-size: 0.95rem; }}
+  ol {{ padding-left: 1.25rem; }}
 </style>
 </head>
 <body>
-  <h1>atur-ads</h1>
-  <p>Click <strong>Subscribe</strong> if uBlock Origin / AdGuard / ABP is installed
-  (uses the <code>abp:</code> protocol — no external DNS).</p>
-  <p><a class="btn" href="{abp_esc}">Subscribe with ad blocker</a></p>
-  <p class="muted">If that does nothing, open uBO → <em>Dashboard</em> →
-  <em>Filter lists</em> → <em>Import</em> and paste:</p>
-  <p><code>{list_esc}</code></p>
+  <h1>atur-ads → uBlock Origin</h1>
+  <ol>
+    <li>Install <strong>uBlock Origin</strong> from the Chrome Web Store / AMO if needed.</li>
+    <li>Open <em>Filter lists</em> (button below), or: uBO icon → gears → <em>Filter lists</em>.</li>
+    <li>Scroll to <strong>Import</strong> → paste the URL (already copied if clipboard worked) → <strong>Apply changes</strong>.</li>
+  </ol>
+  <p>
+    <a class="btn" href="{dash_esc}">Open uBO Filter lists (Chrome)</a>
+    <a class="btn secondary" href="{abp_esc}">Try abp: one-click</a>
+  </p>
+  <p class="muted">Filter list URL:</p>
+  <textarea readonly onclick="this.select()">{list_esc}</textarea>
 </body>
 </html>
 "#
@@ -538,4 +586,34 @@ fn which(bin: &str) -> Option<PathBuf> {
         }
         None
     })
+}
+
+fn copy_to_clipboard(text: &str) -> Result<&'static str, BrowserError> {
+    for (bin, args) in [
+        ("wl-copy", vec![] as Vec<&str>),
+        ("xclip", vec!["-selection", "clipboard"]),
+        ("xsel", vec!["--clipboard", "--input"]),
+    ] {
+        if which(bin).is_none() {
+            continue;
+        }
+        let mut child = std::process::Command::new(bin)
+            .args(&args)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| BrowserError::Msg(e.to_string()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| BrowserError::Msg(e.to_string()))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| BrowserError::Msg(e.to_string()))?;
+        if status.success() {
+            return Ok(bin);
+        }
+    }
+    Err(BrowserError::Msg("no clipboard tool".into()))
 }
