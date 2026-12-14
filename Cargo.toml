@@ -3,7 +3,7 @@ resolver = "1"
 members = ["atur-detector","atur-proxy"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 rust-version = "1.85"
 license = "MIT"
 repository = "https://github.com/v4g4b0nd-0x76/atur"
