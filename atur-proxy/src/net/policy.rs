@@ -213,14 +213,7 @@ impl Policy {
     }
 
     pub fn evaluate_with_policy(ctx: &RequestContext, policy: &ProxyPolicyConf) -> Action {
-        let host = ctx.host();
-        if host_denied(host, policy) {
-            return Action::Deny {
-                status: 403,
-                body: b"Forbidden\n",
-            };
-        }
-        if !host_allowed(host, policy) {
+        if !Self::host_permitted(ctx.host(), policy) {
             return Action::Deny {
                 status: 403,
                 body: b"Forbidden\n",
@@ -231,6 +224,12 @@ impl Policy {
             upstream: UpstreamTarget::Context,
             body: BodyMode::Stream,
         }
+    }
+
+    /// Host ACL used by HTTP and SOCKS5 (deny wins; non-empty allow is allow-list).
+    #[inline]
+    pub fn host_permitted(host: &str, policy: &ProxyPolicyConf) -> bool {
+        !host_denied(host, policy) && host_allowed(host, policy)
     }
 }
 

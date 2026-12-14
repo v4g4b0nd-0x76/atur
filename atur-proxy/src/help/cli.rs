@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use anstyle::{AnsiColor, Color, Style};
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{Shell, generate};
 
 use crate::AturError;
@@ -231,7 +231,7 @@ impl std::fmt::Display for CompletionShell {
 #[command(
     name = "atur-proxy",
     version,
-    about = "HTTP forward proxy — run with no args for defaults (0.0.0.0:8080)",
+    about = "HTTP + SOCKS5 forward proxy — defaults :8080 / :1080",
     long_about = None,
     styles = clap_styles(),
     propagate_version = true,
@@ -257,6 +257,8 @@ pub enum Command {
     /// Set / clear OS or application HTTP(S) proxy settings
     #[command(name = "sysproxy")]
     Sysproxy(SysproxyCli),
+    /// Generate or print a commented sample config
+    Config(ConfigCli),
     /// Print shell tab-completion script (bash/zsh/fish/…)
     Completions {
         /// Shell to generate completions for
@@ -266,6 +268,37 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
+}
+
+/// Sample / documented TOML helpers
+#[derive(Debug, Args)]
+#[command(
+    about = "Generate a commented sample config (atur.toml)",
+    styles = clap_styles(),
+    after_help = "Examples:\n  \
+        atur-proxy config init\n  \
+        atur-proxy config init -o ~/.config/atur/atur.toml\n  \
+        atur-proxy config init --force\n  \
+        atur-proxy config sample\n"
+)]
+pub struct ConfigCli {
+    #[command(subcommand)]
+    pub cmd: ConfigCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCmd {
+    /// Write a commented sample config file (default: ./atur.toml)
+    Init {
+        /// Output path [default: atur.toml]
+        #[arg(short = 'o', long = "out", value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// Overwrite if the file already exists
+        #[arg(long)]
+        force: bool,
+    },
+    /// Print the commented sample config to stdout
+    Sample,
 }
 
 /// Dataplane server options (config file optional — defaults + CLI flags are enough)
@@ -279,31 +312,39 @@ pub struct ServeArgs {
     #[arg(short = 'l', long, value_name = "ADDR")]
     pub listen: Option<String>,
 
-    /// SOCKS proxy listen address [default: 0.0.0.0:1080]
+    /// SOCKS5 proxy listen address [default: 0.0.0.0:1080]
     #[arg(long, value_name = "ADDR")]
     pub socks_listen: Option<String>,
 
-    /// Pinned worker threads [default: 1]
+    /// Pinned HTTP worker threads; also used for SOCKS unless `--socks-workers` [default: 1]
     #[arg(short = 'w', long, value_name = "N")]
     pub workers: Option<usize>,
 
-    /// CPU cores to pin (comma-separated), e.g. `--cores 0,2,4`
+    /// Pinned SOCKS5 worker threads [default: same as `--workers`]
+    #[arg(long, value_name = "N")]
+    pub socks_workers: Option<usize>,
+
+    /// CPU cores to pin HTTP workers (comma-separated); also SOCKS unless `--socks-cores`
     #[arg(long, value_delimiter = ',', value_name = "IDS")]
     pub cores: Vec<usize>,
 
-    /// Allow-list host (repeatable). Non-empty becomes an allow-list.
+    /// CPU cores to pin SOCKS5 workers (comma-separated)
+    #[arg(long, value_delimiter = ',', value_name = "IDS")]
+    pub socks_cores: Vec<usize>,
+
+    /// Allow-list host (repeatable). Applies to HTTP and SOCKS. Non-empty = allow-list.
     #[arg(long = "allow-host", value_name = "HOST")]
     pub allow_hosts: Vec<String>,
 
-    /// Deny-list host (repeatable; wins over allow)
+    /// Deny-list host (repeatable; wins over allow). Applies to HTTP and SOCKS.
     #[arg(long = "deny-host", value_name = "HOST")]
     pub deny_hosts: Vec<String>,
 
-    /// Bind outbound sockets to this NIC (e.g. eth1 / en0)
+    /// Bind outbound sockets to this NIC (e.g. eth1 / en0) for HTTP and SOCKS
     #[arg(long, value_name = "IFACE")]
     pub outbound_interface: Option<String>,
 
-    /// Parent proxy `host:port` (client → atur → parent → dest)
+    /// Parent proxy `host:port` (client → atur → parent → dest) for HTTP and SOCKS
     #[arg(long, value_name = "ADDR")]
     pub upstream: Option<String>,
 
@@ -314,6 +355,14 @@ pub struct ServeArgs {
     /// Clear any parent proxy from config
     #[arg(long, conflicts_with = "upstream")]
     pub no_upstream: bool,
+
+    /// Do not start the HTTP listener
+    #[arg(long)]
+    pub no_http: bool,
+
+    /// Do not start the SOCKS5 listener
+    #[arg(long)]
+    pub no_socks: bool,
 
     /// Reload config automatically when the file changes (requires a config file)
     #[arg(long)]
@@ -354,7 +403,9 @@ impl ServeArgs {
             listen: self.listen.clone(),
             socks_listen: self.socks_listen.clone(),
             workers: self.workers,
+            socks_workers: self.socks_workers,
             cores: (!self.cores.is_empty()).then(|| self.cores.clone()),
+            socks_cores: (!self.socks_cores.is_empty()).then(|| self.socks_cores.clone()),
             allow_hosts: (!self.allow_hosts.is_empty()).then(|| self.allow_hosts.clone()),
             deny_hosts: (!self.deny_hosts.is_empty()).then(|| self.deny_hosts.clone()),
             outbound_interface: self.outbound_interface.clone(),
@@ -364,6 +415,8 @@ impl ServeArgs {
                 .is_some()
                 .then_some(UpstreamProxyKind::from(self.upstream_kind)),
             upstream_disabled: self.no_upstream,
+            no_http: self.no_http,
+            no_socks: self.no_socks,
         }
     }
 }

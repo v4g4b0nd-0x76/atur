@@ -1,4 +1,4 @@
-//! HTTP proxy listener: `socket2` bind + platform accept backend.
+//! TCP proxy listeners: `socket2` bind + platform accept backend (HTTP + SOCKS5).
 //!
 //! - **Linux:** `io_uring` Accept + eventfd (completion-driven, no busy-poll).
 //! - **macOS / other Unix:** Tokio `TcpListener` (kqueue under the hood) from the
@@ -21,22 +21,54 @@ use crate::help::system::egress::EgressPlan;
 use crate::help::system::runtime::{core_for_worker, spawn_pinned_current_thread};
 use crate::net::proxy::{UpstreamPool, handle_proxy_stream_pooled};
 use crate::net::socket_opts;
+use crate::net::socks::handle_socks_stream;
 
-/// Owns worker threads for the HTTP proxy dataplane.
-pub struct HttpProxyWorkers {
+#[derive(Clone, Copy, Debug)]
+enum Dataplane {
+    Http,
+    Socks5,
+}
+
+impl Dataplane {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Http => "HTTP",
+            Self::Socks5 => "SOCKS5",
+        }
+    }
+
+    fn worker_prefix(self) -> &'static str {
+        match self {
+            Self::Http => "http-worker",
+            Self::Socks5 => "socks-worker",
+        }
+    }
+}
+
+/// Owns worker threads for a dataplane (HTTP or SOCKS5).
+pub struct ProxyWorkers {
     joins: Vec<JoinHandle<()>>,
 }
 
-impl HttpProxyWorkers {
+impl ProxyWorkers {
     pub fn join(self) {
         for handle in self.joins {
             let _ = handle.join();
         }
     }
+
+    pub fn join_all(workers: Vec<Self>) {
+        for w in workers {
+            w.join();
+        }
+    }
 }
 
+/// Back-compat alias.
+pub type HttpProxyWorkers = ProxyWorkers;
+
 /// Bind a TCP listen socket (non-blocking, `SO_REUSEADDR` + platform reuse/port tweaks).
-pub fn bind_http_listener(addr: SocketAddr) -> Result<Socket, AturError> {
+pub fn bind_tcp_listener(addr: SocketAddr, what: &str) -> Result<Socket, AturError> {
     let domain = if addr.is_ipv4() {
         Domain::IPV4
     } else {
@@ -62,7 +94,7 @@ pub fn bind_http_listener(addr: SocketAddr) -> Result<Socket, AturError> {
 
     socket.bind(&SockAddr::from(addr)).map_err(|e| {
         AturError::io_with_hint(
-            format!("failed to bind HTTP proxy on {addr}: {e}"),
+            format!("failed to bind {what} on {addr}: {e}"),
             "choose a free port or run with privileges for low ports",
         )
     })?;
@@ -75,12 +107,18 @@ pub fn bind_http_listener(addr: SocketAddr) -> Result<Socket, AturError> {
     Ok(socket)
 }
 
-/// Start pinned workers from a live config handle.
+/// Bind alias used by HTTP benches / tests.
+#[inline]
+pub fn bind_http_listener(addr: SocketAddr) -> Result<Socket, AturError> {
+    bind_tcp_listener(addr, "HTTP proxy")
+}
+
+/// Start pinned HTTP workers from a live config handle.
 pub fn start_http_proxy(
     conf: Arc<ArcSwap<AturConf>>,
     egress: Arc<ArcSwap<EgressPlan>>,
     cancel: CancellationToken,
-) -> Result<HttpProxyWorkers, AturError> {
+) -> Result<ProxyWorkers, AturError> {
     let snap = conf.load();
     let addr: SocketAddr = snap.http_proxy.listen.parse().map_err(|e| {
         AturError::config_with_hint(
@@ -91,9 +129,53 @@ pub fn start_http_proxy(
             "use an address like `0.0.0.0:8080`",
         )
     })?;
+    start_dataplane(
+        Dataplane::Http,
+        addr,
+        resolve_worker_count(snap.http_proxy.workers),
+        snap.http_proxy.cores.clone(),
+        conf,
+        egress,
+        cancel,
+    )
+}
 
-    let workers = resolve_worker_count(snap.http_proxy.workers);
-    let cores = snap.http_proxy.cores.clone();
+/// Start pinned SOCKS5 workers from a live config handle.
+pub fn start_socks_proxy(
+    conf: Arc<ArcSwap<AturConf>>,
+    egress: Arc<ArcSwap<EgressPlan>>,
+    cancel: CancellationToken,
+) -> Result<ProxyWorkers, AturError> {
+    let snap = conf.load();
+    let addr: SocketAddr = snap.socks_proxy.listen.parse().map_err(|e| {
+        AturError::config_with_hint(
+            format!(
+                "invalid socks_proxy.listen `{}`: {e}",
+                snap.socks_proxy.listen
+            ),
+            "use an address like `0.0.0.0:1080`",
+        )
+    })?;
+    start_dataplane(
+        Dataplane::Socks5,
+        addr,
+        resolve_worker_count(snap.socks_proxy.workers),
+        snap.socks_proxy.cores.clone(),
+        conf,
+        egress,
+        cancel,
+    )
+}
+
+fn start_dataplane(
+    kind: Dataplane,
+    addr: SocketAddr,
+    workers: usize,
+    cores: Vec<usize>,
+    conf: Arc<ArcSwap<AturConf>>,
+    egress: Arc<ArcSwap<EgressPlan>>,
+    cancel: CancellationToken,
+) -> Result<ProxyWorkers, AturError> {
     let mut joins = Vec::with_capacity(workers);
 
     for idx in 0..workers {
@@ -101,22 +183,23 @@ pub fn start_http_proxy(
         let cancel = cancel.child_token();
         let conf = Arc::clone(&conf);
         let egress = Arc::clone(&egress);
-        let name = format!("http-worker-{idx}");
+        let name = format!("{}-{idx}", kind.worker_prefix());
 
         let handle = spawn_pinned_current_thread(name, core_id, move || {
-            worker_main(idx, core_id, addr, cancel, conf, egress)
+            worker_main(kind, idx, core_id, addr, cancel, conf, egress)
         })?;
 
         joins.push(handle);
     }
 
     info!(
+        plane = kind.label(),
         %addr,
         workers,
         accept = accept_backend_name(),
-        "HTTP proxy listeners starting"
+        "proxy listeners starting"
     );
-    Ok(HttpProxyWorkers { joins })
+    Ok(ProxyWorkers { joins })
 }
 
 fn accept_backend_name() -> &'static str {
@@ -131,6 +214,7 @@ fn accept_backend_name() -> &'static str {
 }
 
 async fn worker_main(
+    kind: Dataplane,
     worker_idx: usize,
     core_id: usize,
     addr: SocketAddr,
@@ -138,49 +222,68 @@ async fn worker_main(
     conf: Arc<ArcSwap<AturConf>>,
     egress: Arc<ArcSwap<EgressPlan>>,
 ) {
-    let listener = match bind_http_listener(addr) {
+    let listener = match bind_tcp_listener(addr, kind.label()) {
         Ok(s) => s,
         Err(e) => {
-            error!(error = %e, worker = worker_idx, "bind failed");
+            error!(error = %e, worker = worker_idx, plane = kind.label(), "bind failed");
             return;
         }
     };
 
     info!(
+        plane = kind.label(),
         worker = worker_idx,
         core = core_id,
         %addr,
         fd = listener.as_raw_fd(),
         accept = accept_backend_name(),
-        "HTTP proxy worker listening"
+        "proxy worker listening"
     );
 
     let pool = UpstreamPool::new(64);
 
     #[cfg(target_os = "linux")]
     {
-        if let Err(e) = linux_accept_loop(worker_idx, listener, cancel, conf, egress, pool).await {
+        if let Err(e) =
+            linux_accept_loop(kind, worker_idx, listener, cancel, conf, egress, pool).await
+        {
             error!(error = %e, worker = worker_idx, "accept loop exited");
         }
     }
 
     #[cfg(not(target_os = "linux"))]
     {
-        if let Err(e) = kqueue_accept_loop(worker_idx, listener, cancel, conf, egress, pool).await {
+        if let Err(e) =
+            kqueue_accept_loop(kind, worker_idx, listener, cancel, conf, egress, pool).await
+        {
             error!(error = %e, worker = worker_idx, "accept loop exited");
         }
     }
 }
 
+async fn dispatch_stream(
+    kind: Dataplane,
+    stream: TcpStream,
+    pool: UpstreamPool,
+    conf: Arc<ArcSwap<AturConf>>,
+    egress: Arc<ArcSwap<EgressPlan>>,
+) -> Result<(), AturError> {
+    match kind {
+        Dataplane::Http => handle_proxy_stream_pooled(stream, pool, conf, egress).await,
+        Dataplane::Socks5 => handle_socks_stream(stream, conf, egress).await,
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 async fn handle_tcp_stream(
+    kind: Dataplane,
     stream: TcpStream,
     pool: UpstreamPool,
     conf: Arc<ArcSwap<AturConf>>,
     egress: Arc<ArcSwap<EgressPlan>>,
 ) -> Result<(), AturError> {
     let stream = tune_accepted_stream(stream)?;
-    handle_proxy_stream_pooled(stream, pool, conf, egress).await
+    dispatch_stream(kind, stream, pool, conf, egress).await
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -199,6 +302,7 @@ fn tune_accepted_stream(stream: TcpStream) -> Result<TcpStream, AturError> {
 
 #[cfg(target_os = "linux")]
 async fn linux_accept_loop(
+    kind: Dataplane,
     worker_idx: usize,
     listener: Socket,
     cancel: CancellationToken,
@@ -230,7 +334,7 @@ async fn linux_accept_loop(
     loop {
         tokio::select! {
             _ = cancel.cancelled() => {
-                info!(worker = worker_idx, "HTTP proxy worker shutting down");
+                info!(worker = worker_idx, plane = kind.label(), "proxy worker shutting down");
                 break;
             }
             accepted = accept_one_uring(&mut ring, &async_efd, listen_fd, USERDATA_ACCEPT) => {
@@ -240,7 +344,9 @@ async fn linux_accept_loop(
                         let conf = Arc::clone(&conf);
                         let egress = Arc::clone(&egress);
                         tokio::spawn(async move {
-                            if let Err(e) = handle_accepted_fd(conn_fd, pool, conf, egress).await {
+                            if let Err(e) =
+                                handle_accepted_fd(kind, conn_fd, pool, conf, egress).await
+                            {
                                 warn!(error = %e, "connection handler error");
                             }
                         });
@@ -313,6 +419,7 @@ fn take_accept_cqe(ring: &mut io_uring::IoUring) -> Result<Option<std::os::fd::R
 
 #[cfg(target_os = "linux")]
 async fn handle_accepted_fd(
+    kind: Dataplane,
     fd: std::os::fd::RawFd,
     pool: UpstreamPool,
     conf: Arc<ArcSwap<AturConf>>,
@@ -330,7 +437,7 @@ async fn handle_accepted_fd(
     let std_stream: std::net::TcpStream = sock.into();
     let stream = TcpStream::from_std(std_stream)
         .map_err(|e| AturError::io(format!("tokio TcpStream::from_std failed: {e}")))?;
-    handle_proxy_stream_pooled(stream, pool, conf, egress).await
+    dispatch_stream(kind, stream, pool, conf, egress).await
 }
 
 #[cfg(target_os = "linux")]
@@ -364,6 +471,7 @@ fn clear_eventfd(fd: std::os::fd::RawFd) -> Result<(), AturError> {
 
 #[cfg(not(target_os = "linux"))]
 async fn kqueue_accept_loop(
+    kind: Dataplane,
     worker_idx: usize,
     listener: Socket,
     cancel: CancellationToken,
@@ -382,7 +490,7 @@ async fn kqueue_accept_loop(
     loop {
         tokio::select! {
             _ = cancel.cancelled() => {
-                info!(worker = worker_idx, "HTTP proxy worker shutting down");
+                info!(worker = worker_idx, plane = kind.label(), "proxy worker shutting down");
                 break;
             }
             accepted = listener.accept() => {
@@ -392,7 +500,9 @@ async fn kqueue_accept_loop(
                         let conf = Arc::clone(&conf);
                         let egress = Arc::clone(&egress);
                         tokio::spawn(async move {
-                            if let Err(e) = handle_tcp_stream(stream, pool, conf, egress).await {
+                            if let Err(e) =
+                                handle_tcp_stream(kind, stream, pool, conf, egress).await
+                            {
                                 warn!(error = %e, "connection handler error");
                             }
                         });

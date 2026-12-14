@@ -14,6 +14,39 @@ const RELOAD_INTERVAL: Duration = Duration::from_secs(2);
 pub const DEFAULT_HTTP_LISTEN: &str = "0.0.0.0:8080";
 pub const DEFAULT_SOCKS_LISTEN: &str = "0.0.0.0:1080";
 
+/// Documented sample TOML (also emitted by `atur-proxy config init`).
+pub const SAMPLE_CONFIG_TOML: &str = include_str!("../../conf.sample.toml");
+
+/// Write [`SAMPLE_CONFIG_TOML`] to `path`.
+///
+/// Refuses to overwrite an existing file unless `force` is set.
+pub fn write_sample_config(path: &Path, force: bool) -> Result<(), AturError> {
+    if path.exists() && !force {
+        return Err(AturError::config_with_hint(
+            format!("refusing to overwrite existing `{}`", path.display()),
+            format!(
+                "atur-proxy config init --force -o {}\n  \
+                 or choose another path with -o / --out",
+                path.display()
+            ),
+        ));
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                AturError::io(format!(
+                    "could not create directory `{}`: {e}",
+                    parent.display()
+                ))
+            })?;
+        }
+    }
+    std::fs::write(path, SAMPLE_CONFIG_TOML).map_err(|e| {
+        AturError::io(format!("could not write `{}`: {e}", path.display()))
+    })?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct AturConf {
     #[serde(default)]
@@ -125,12 +158,27 @@ pub fn resolve_worker_count(workers: usize) -> usize {
 pub struct SocksProxyConf {
     #[serde(default = "default_socks_listen")]
     pub listen: String,
+    /// Number of pinned SOCKS worker threads (default: same as HTTP when unset via CLI).
+    #[serde(default = "default_http_workers")]
+    pub workers: usize,
+    #[serde(default)]
+    pub cores: Vec<usize>,
+    /// Host ACL + egress for SOCKS CONNECT targets.
+    #[serde(default)]
+    pub policy: ProxyPolicyConf,
+    /// When true, SOCKS listener is not started.
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 impl Default for SocksProxyConf {
     fn default() -> Self {
         Self {
             listen: default_socks_listen(),
+            workers: default_http_workers(),
+            cores: Vec::new(),
+            policy: ProxyPolicyConf::default(),
+            disabled: false,
         }
     }
 }
@@ -141,13 +189,17 @@ pub struct ConfOverrides {
     pub listen: Option<String>,
     pub socks_listen: Option<String>,
     pub workers: Option<usize>,
+    pub socks_workers: Option<usize>,
     pub cores: Option<Vec<usize>>,
+    pub socks_cores: Option<Vec<usize>>,
     pub allow_hosts: Option<Vec<String>>,
     pub deny_hosts: Option<Vec<String>>,
     pub outbound_interface: Option<String>,
     pub upstream_addr: Option<String>,
     pub upstream_kind: Option<UpstreamProxyKind>,
     pub upstream_disabled: bool,
+    pub no_http: bool,
+    pub no_socks: bool,
 }
 
 impl AturConf {
@@ -230,30 +282,66 @@ impl AturConf {
             self.socks_proxy.listen = listen.clone();
         }
         if let Some(workers) = o.workers {
-            self.http_proxy.workers = resolve_worker_count(workers);
+            let n = resolve_worker_count(workers);
+            self.http_proxy.workers = n;
+            // SOCKS inherits `--workers` unless `--socks-workers` is set.
+            if o.socks_workers.is_none() {
+                self.socks_proxy.workers = n;
+            }
+        }
+        if let Some(workers) = o.socks_workers {
+            self.socks_proxy.workers = resolve_worker_count(workers);
         }
         if let Some(cores) = &o.cores {
             self.http_proxy.cores = cores.clone();
+            if o.socks_cores.is_none() {
+                self.socks_proxy.cores = cores.clone();
+            }
         }
+        if let Some(cores) = &o.socks_cores {
+            self.socks_proxy.cores = cores.clone();
+        }
+        // ACL / egress CLI flags apply to both HTTP and SOCKS policies.
         if let Some(hosts) = &o.allow_hosts {
             self.http_proxy.policy.allow_hosts = hosts.clone();
+            self.socks_proxy.policy.allow_hosts = hosts.clone();
         }
         if let Some(hosts) = &o.deny_hosts {
             self.http_proxy.policy.deny_hosts = hosts.clone();
+            self.socks_proxy.policy.deny_hosts = hosts.clone();
         }
         if let Some(iface) = &o.outbound_interface {
             self.http_proxy.policy.outbound_interface = iface.clone();
+            self.socks_proxy.policy.outbound_interface = iface.clone();
         }
         if o.upstream_disabled {
             self.http_proxy.policy.upstream_proxy = None;
+            self.socks_proxy.policy.upstream_proxy = None;
         } else if let Some(addr) = &o.upstream_addr {
             let kind = o.upstream_kind.unwrap_or_default();
-            self.http_proxy.policy.upstream_proxy = Some(UpstreamProxyConf {
+            let up = UpstreamProxyConf {
                 enabled: true,
                 kind,
                 addr: addr.clone(),
-            });
+            };
+            self.http_proxy.policy.upstream_proxy = Some(up.clone());
+            self.socks_proxy.policy.upstream_proxy = Some(up);
         }
+        if o.no_socks {
+            self.socks_proxy.disabled = true;
+        }
+        if o.no_http {
+            // Empty listen disables HTTP start in main.
+            self.http_proxy.listen.clear();
+        }
+    }
+
+    pub fn http_enabled(&self) -> bool {
+        !self.http_proxy.listen.trim().is_empty()
+    }
+
+    pub fn socks_enabled(&self) -> bool {
+        !self.socks_proxy.disabled && !self.socks_proxy.listen.trim().is_empty()
     }
 
     /// Load config into an [`ArcSwap`] and spawn a background task that reloads
@@ -469,7 +557,9 @@ mod tests {
         let (conf, _) = AturConf::resolve(None, &o).await.unwrap();
         assert_eq!(conf.http_proxy.listen, "127.0.0.1:9999");
         assert_eq!(conf.http_proxy.workers, 4);
+        assert_eq!(conf.socks_proxy.workers, 4, "socks inherits --workers");
         assert_eq!(conf.http_proxy.policy.deny_hosts, vec!["evil.test"]);
+        assert_eq!(conf.socks_proxy.policy.deny_hosts, vec!["evil.test"]);
     }
 
     #[test]
@@ -478,6 +568,26 @@ mod tests {
         assert_eq!(conf.http_proxy.listen, DEFAULT_HTTP_LISTEN);
         assert_eq!(conf.socks_proxy.listen, DEFAULT_SOCKS_LISTEN);
         assert_eq!(conf.http_proxy.workers, 1);
+    }
+
+    #[test]
+    fn sample_config_toml_parses() {
+        let conf: AturConf = toml::from_str(SAMPLE_CONFIG_TOML).expect("sample parses");
+        assert_eq!(conf.http_proxy.listen, DEFAULT_HTTP_LISTEN);
+        assert_eq!(conf.socks_proxy.listen, DEFAULT_SOCKS_LISTEN);
+        assert_eq!(conf.http_proxy.workers, 1);
+        assert_eq!(conf.socks_proxy.workers, 1);
+    }
+
+    #[test]
+    fn write_sample_config_respects_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atur.toml");
+        write_sample_config(&path, false).unwrap();
+        assert!(path.is_file());
+        let err = write_sample_config(&path, false).unwrap_err();
+        assert!(matches!(err.kind(), crate::AturErrorKind::Config));
+        write_sample_config(&path, true).unwrap();
     }
 
     #[test]

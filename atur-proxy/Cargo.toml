@@ -72,6 +72,10 @@ name = "bench_http_proxy"
 path = "examples/bench_http_proxy.rs"
 
 [[example]]
+name = "bench_socks_proxy"
+path = "examples/bench_socks_proxy.rs"
+
+[[example]]
 name = "bench_alloc_profile"
 path = "examples/bench_alloc_profile.rs"
 

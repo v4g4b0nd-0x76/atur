@@ -61,11 +61,40 @@ mod url {
         ))
     }
 
-    /// Split `http://host:port` into (host, port) for tools that want separate fields.
+    /// Normalize a SOCKS5 URL (`socks5://host:port` or `host:port`).
+    pub fn normalize_socks_url(raw: &str) -> Result<String, AturError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(AturError::config_with_hint(
+                "socks URL is empty",
+                "example: --socks socks5://127.0.0.1:1080",
+            ));
+        }
+        if trimmed.starts_with("socks5://") || trimmed.starts_with("socks://") {
+            return Ok(trimmed.to_owned());
+        }
+        if trimmed.contains("://") {
+            return Err(AturError::config_with_hint(
+                format!("unsupported socks scheme in `{trimmed}`"),
+                "use socks5://127.0.0.1:1080 or 127.0.0.1:1080",
+            ));
+        }
+        if trimmed.parse::<SocketAddr>().is_ok() || trimmed.contains(':') {
+            return Ok(format!("socks5://{trimmed}"));
+        }
+        Err(AturError::config_with_hint(
+            format!("invalid socks URL `{trimmed}`"),
+            "example: socks5://127.0.0.1:1080",
+        ))
+    }
+
+    /// Split `http(s)://host:port` or `socks5://host:port` into (host, port).
     pub fn host_port(url: &str) -> Result<(String, u16), AturError> {
         let rest = url
             .strip_prefix("http://")
             .or_else(|| url.strip_prefix("https://"))
+            .or_else(|| url.strip_prefix("socks5://"))
+            .or_else(|| url.strip_prefix("socks://"))
             .unwrap_or(url);
         let (host, port_s) = rest.rsplit_once(':').ok_or_else(|| {
             AturError::config_with_hint(
@@ -294,9 +323,37 @@ mod os {
             ],
         )?;
 
-        println!(
-            "system: GNOME proxy manual → http://{http_host}:{http_port} https://{https_host}:{https_port}"
-        );
+        if !ep.socks.is_empty() {
+            let (socks_host, socks_port) = host_port(&ep.socks)?;
+            run_or_dry(
+                mode,
+                &[
+                    "gsettings",
+                    "set",
+                    "org.gnome.system.proxy.socks",
+                    "host",
+                    &socks_host,
+                ],
+            )?;
+            let sport = socks_port.to_string();
+            run_or_dry(
+                mode,
+                &[
+                    "gsettings",
+                    "set",
+                    "org.gnome.system.proxy.socks",
+                    "port",
+                    &sport,
+                ],
+            )?;
+            println!(
+                "system: GNOME proxy manual → http://{http_host}:{http_port} https://{https_host}:{https_port} socks://{socks_host}:{socks_port}"
+            );
+        } else {
+            println!(
+                "system: GNOME proxy manual → http://{http_host}:{http_port} https://{https_host}:{https_port}"
+            );
+        }
         Ok(())
     }
 
@@ -1700,9 +1757,9 @@ mod apps {
             Some(v) => super::url::normalize_proxy_url(v)?,
             None => default.clone().ok_or_else(|| {
                 AturError::config_with_hint(
-                    "missing --http (and no config listen to derive from)",
-                    "atur-proxy sysproxy set --http http://127.0.0.1:8080\n  \
-                 or pass --config so listen can be used as the default",
+                    "missing --http (and no listen to derive from)",
+                    "atur-proxy sysproxy app set browser\n  \
+                 or: atur-proxy sysproxy app set browser --http http://127.0.0.1:8080",
                 )
             })?,
         };
@@ -1715,6 +1772,7 @@ mod apps {
             http,
             https,
             no_proxy,
+            socks: String::new(),
         })
     }
 
@@ -1764,6 +1822,8 @@ pub struct ProxyEndpoints {
     pub http: String,
     pub https: String,
     pub no_proxy: String,
+    /// Optional SOCKS5 URL (`socks5://host:port`); empty = leave OS SOCKS unchanged.
+    pub socks: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1803,12 +1863,15 @@ pub enum SysproxyCmd {
     },
     /// Set OS system HTTP/HTTPS proxy (GNOME gsettings / macOS networksetup)
     Set {
-        /// HTTP proxy URL (default: derived from --config listen)
+        /// HTTP proxy URL (default: config listen, else 0.0.0.0:8080 → http://127.0.0.1:8080)
         #[arg(long)]
         http: Option<String>,
         /// HTTPS proxy URL (default: same as --http)
         #[arg(long)]
         https: Option<String>,
+        /// SOCKS5 proxy URL (sets GNOME/macOS SOCKS when provided)
+        #[arg(long)]
+        socks: Option<String>,
         /// Comma-separated bypass hosts
         #[arg(long, default_value = "localhost,127.0.0.1,::1")]
         no_proxy: String,
@@ -1852,8 +1915,9 @@ pub enum AppCmd {
     },
     /// Point an app at an HTTP/HTTPS proxy
     Set {
-        #[arg(value_enum)]
-        app: ProxyApp,
+        /// One or more apps (e.g. `browser` or `firefox chrome`)
+        #[arg(value_enum, num_args = 1.., value_name = "APP")]
+        apps: Vec<ProxyApp>,
         #[arg(long)]
         http: Option<String>,
         #[arg(long)]
@@ -1867,8 +1931,9 @@ pub enum AppCmd {
     },
     /// Clear an app's proxy settings
     Unset {
-        #[arg(value_enum)]
-        app: ProxyApp,
+        /// One or more apps (e.g. `browser` or `firefox chrome`)
+        #[arg(value_enum, num_args = 1.., value_name = "APP")]
+        apps: Vec<ProxyApp>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1881,6 +1946,7 @@ pub async fn run(cli: SysproxyCli) -> Result<(), AturError> {
         SysproxyCmd::Set {
             http,
             https,
+            socks,
             no_proxy,
             service,
             also_env,
@@ -1888,12 +1954,15 @@ pub async fn run(cli: SysproxyCli) -> Result<(), AturError> {
             config,
         } => {
             let listen = load_listen(config.as_deref()).await?;
-            let ep = apps::resolve_endpoints(
+            let mut ep = apps::resolve_endpoints(
                 http.as_deref(),
                 https.as_deref(),
                 Some(no_proxy.as_str()),
                 listen.as_deref(),
             )?;
+            if let Some(s) = socks {
+                ep.socks = url::normalize_socks_url(&s)?;
+            }
             let mode = RunMode { dry_run };
             os::set(&ep, service.as_deref(), mode)?;
             if also_env {
@@ -1911,7 +1980,7 @@ pub async fn run(cli: SysproxyCli) -> Result<(), AturError> {
             }
             AppCmd::Show { app } => apps::show_app(app),
             AppCmd::Set {
-                app,
+                apps,
                 http,
                 https,
                 no_proxy,
@@ -1925,27 +1994,53 @@ pub async fn run(cli: SysproxyCli) -> Result<(), AturError> {
                     Some(no_proxy.as_str()),
                     listen.as_deref(),
                 )?;
-                apps::set_app(app, &ep, RunMode { dry_run })
+                let mode = RunMode { dry_run };
+                for app in dedupe_apps(apps) {
+                    apps::set_app(app, &ep, mode)?;
+                }
+                Ok(())
             }
-            AppCmd::Unset { app, dry_run } => apps::unset_app(app, RunMode { dry_run }),
+            AppCmd::Unset { apps, dry_run } => {
+                let mode = RunMode { dry_run };
+                for app in dedupe_apps(apps) {
+                    apps::unset_app(app, mode)?;
+                }
+                Ok(())
+            }
         },
     }
 }
 
+fn dedupe_apps(apps: Vec<ProxyApp>) -> Vec<ProxyApp> {
+    let mut out = Vec::with_capacity(apps.len());
+    for app in apps {
+        if !out.contains(&app) {
+            out.push(app);
+        }
+    }
+    out
+}
+
 async fn load_listen(config: Option<&std::path::Path>) -> Result<Option<String>, AturError> {
     let path = match config {
-        Some(p) => p.to_path_buf(),
-        None => {
-            let default = crate::help::config::default_config_path();
-            if !default.is_file() {
+        Some(p) => {
+            if !p.is_file() {
                 return Ok(None);
             }
-            default
+            p.to_path_buf()
+        }
+        None => {
+            let soft = crate::help::config::default_config_path();
+            if soft.is_file() {
+                soft
+            } else {
+                // No config file: same built-in listen as `atur-proxy serve`.
+                return Ok(Some(
+                    crate::help::config::DEFAULT_HTTP_LISTEN.to_owned(),
+                ));
+            }
         }
     };
-    if !path.is_file() {
-        return Ok(None);
-    }
     let conf = AturConf::load_from_path(&path).await?;
     Ok(Some(conf.http_proxy.listen))
 }

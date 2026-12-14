@@ -1,6 +1,6 @@
 # Atur
 
-HTTP forward proxy (`atur-proxy`): thread-per-core workers, keep-alive, upstream pooling, and per-request policy.
+HTTP + SOCKS5 forward proxy (`atur-proxy`): thread-per-core workers, keep-alive / CONNECT tunnels, upstream pooling, and per-request policy.
 
 ## Install
 
@@ -137,23 +137,29 @@ flowchart LR
 
 ## Run
 
-No config file required — defaults listen on `0.0.0.0:8080` with 1 worker:
+No config file required — defaults listen on `0.0.0.0:8080` (HTTP) and `0.0.0.0:1080` (SOCKS5):
 
 ```bash
 atur-proxy
-atur-proxy --listen 127.0.0.1:8080 --workers 4
+atur-proxy --listen 127.0.0.1:8080 --socks-listen 127.0.0.1:1080 --workers 4
+atur-proxy --socks-workers 2 --socks-cores 0,1
+atur-proxy --no-http          # SOCKS5 only
+atur-proxy --no-socks         # HTTP only
 atur-proxy --deny-host evil.example --outbound-interface eth1
 atur-proxy --upstream 127.0.0.1:9050 --upstream-kind socks5
 
-# optional TOML (also auto-loaded if ./atur.toml or $ATUR_CONFIG exists)
+# commented sample config
+atur-proxy config init                 # → ./atur.toml
+atur-proxy config init -o ~/.config/atur/atur.toml
+atur-proxy config sample               # print to stdout
 atur-proxy --config atur.toml --hotreload
-cp atur-proxy/conf.sample.toml atur.toml
 
 # from source
 cargo run -p atur-proxy --release
 cargo run -p atur-proxy --release -- --listen 0.0.0.0:8080 --workers 2
 
 cargo run -p atur-proxy --release --example bench_http_proxy -- 64 8 1
+cargo run -p atur-proxy --release --example bench_socks_proxy -- 64 8 1
 # CONCURRENCY DURATION_SECS WORKERS
 ```
 
@@ -161,9 +167,11 @@ cargo run -p atur-proxy --release --example bench_http_proxy -- 64 8 1
 |------|---------|
 | `--listen` / `-l` | `0.0.0.0:8080` |
 | `--socks-listen` | `0.0.0.0:1080` |
-| `--workers` / `-w` | `1` |
-| `--cores` | unset (worker index) |
-| `--allow-host` / `--deny-host` | empty (allow all) |
+| `--workers` / `-w` | `1` (also SOCKS unless `--socks-workers`) |
+| `--socks-workers` | same as `--workers` |
+| `--cores` / `--socks-cores` | unset (worker index) |
+| `--no-http` / `--no-socks` | both listeners on |
+| `--allow-host` / `--deny-host` | empty (allow all; applies to HTTP + SOCKS) |
 | `--log` | `info` |
 
 ## Release

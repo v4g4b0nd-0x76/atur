@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::{debug, warn};
 
@@ -15,6 +15,7 @@ use crate::AturError;
 use crate::help::config::AturConf;
 use crate::help::system::egress::{self, EgressPlan};
 use crate::net::policy::{Action, BodyMode, Policy, RequestContext, UpstreamTarget};
+use crate::net::relay::relay_bidirectional;
 
 const MAX_HEAD: usize = 64 * 1024;
 const READ_CHUNK: usize = 2048;
@@ -593,8 +594,8 @@ async fn proxy_connect(
     };
     debug!(domain, sni = sni.unwrap_or("-"), "CONNECT tunnel");
 
-    match copy_bidirectional(client, &mut upstream).await {
-        Ok(_) => Ok(()),
+    match relay_bidirectional(client, &mut upstream).await {
+        Ok(()) => Ok(()),
         Err(e) => {
             warn!(error = %e, domain, "CONNECT tunnel closed with error");
             Ok(())

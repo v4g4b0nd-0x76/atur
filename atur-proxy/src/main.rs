@@ -4,11 +4,12 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use atur_proxy::AturError;
 use atur_proxy::help::cli::write_completions;
-use atur_proxy::help::cli::{Cli, Command, ServeArgs};
-use atur_proxy::help::config::AturConf;
+use atur_proxy::help::cli::{Cli, Command, ConfigCmd, ServeArgs};
+use atur_proxy::help::cli::{print_ok, println_cmd_example, print_dim, print_header};
+use atur_proxy::help::config::{write_sample_config, AturConf, SAMPLE_CONFIG_TOML};
 use atur_proxy::help::system::EgressPlan;
 use atur_proxy::help::{daemon, shutdown, sysproxy};
-use atur_proxy::net::listen::start_http_proxy;
+use atur_proxy::net::listen::{ProxyWorkers, start_http_proxy, start_socks_proxy};
 use clap::Parser;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
@@ -33,8 +34,37 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some(Command::Config(cfg)) => match run_config(cfg.cmd) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                err.report();
+                ExitCode::FAILURE
+            }
+        },
         Some(Command::Serve(serve)) => dispatch_serve(serve),
         None => dispatch_serve(cli.serve),
+    }
+}
+
+fn run_config(cmd: ConfigCmd) -> Result<(), AturError> {
+    match cmd {
+        ConfigCmd::Sample => {
+            print!("{}", SAMPLE_CONFIG_TOML);
+            Ok(())
+        }
+        ConfigCmd::Init { out, force } => {
+            let path = out.unwrap_or_else(|| std::path::PathBuf::from("atur.toml"));
+            write_sample_config(&path, force)?;
+            print_ok(format!("wrote sample config → {}", path.display()));
+            print_header("next");
+            print_dim("edit and run:");
+            println_cmd_example(format!("atur-proxy --config {}", path.display()));
+            println_cmd_example(format!(
+                "atur-proxy --config {} --hotreload",
+                path.display()
+            ));
+            Ok(())
+        }
     }
 }
 
@@ -72,9 +102,13 @@ fn daemonize_sync() -> Result<(), AturError> {
     Ok(())
 }
 
-fn rebuild_egress(conf: &AturConf, egress: &Arc<ArcSwap<EgressPlan>>) -> Result<(), AturError> {
-    let plan = EgressPlan::from_policy(&conf.http_proxy.policy)?;
-    egress.store(Arc::new(plan));
+fn rebuild_egress(
+    conf: &AturConf,
+    http_egress: &Arc<ArcSwap<EgressPlan>>,
+    socks_egress: &Arc<ArcSwap<EgressPlan>>,
+) -> Result<(), AturError> {
+    http_egress.store(Arc::new(EgressPlan::from_policy(&conf.http_proxy.policy)?));
+    socks_egress.store(Arc::new(EgressPlan::from_policy(&conf.socks_proxy.policy)?));
     Ok(())
 }
 
@@ -89,7 +123,8 @@ async fn tokio_main(cli: ServeArgs) -> Result<(), AturError> {
     let _log_guard = atur_proxy::help::logger::init(cli.log.as_str(), !cli.background);
 
     let shutdown = shutdown::install(CancellationToken::new());
-    let egress = Arc::new(ArcSwap::from_pointee(EgressPlan::default()));
+    let http_egress = Arc::new(ArcSwap::from_pointee(EgressPlan::default()));
+    let socks_egress = Arc::new(ArcSwap::from_pointee(EgressPlan::default()));
     let overrides = cli.overrides();
 
     let conf = if cli.hotreload {
@@ -109,9 +144,10 @@ async fn tokio_main(cli: ServeArgs) -> Result<(), AturError> {
             }
         };
         info!(path = %path.display(), "loading config with hot reload");
-        let egress_bg = Arc::clone(&egress);
+        let http_bg = Arc::clone(&http_egress);
+        let socks_bg = Arc::clone(&socks_egress);
         AturConf::load_hot_reload(&path, overrides, move |c| {
-            if let Err(e) = rebuild_egress(c, &egress_bg) {
+            if let Err(e) = rebuild_egress(c, &http_bg, &socks_bg) {
                 tracing::warn!(error = %e, "egress plan rebuild failed on reload");
             }
         })
@@ -124,29 +160,58 @@ async fn tokio_main(cli: ServeArgs) -> Result<(), AturError> {
         }
         Arc::new(ArcSwap::from_pointee(loaded))
     };
-    rebuild_egress(&conf.load(), &egress)?;
+    rebuild_egress(&conf.load(), &http_egress, &socks_egress)?;
 
     {
         let snap = conf.load();
-        let eg = egress.load();
+        let he = http_egress.load();
         info!(
             background = cli.background,
             hotreload = cli.hotreload,
             log = cli.log.as_str(),
-            listen = %snap.http_proxy.listen,
-            workers = snap.http_proxy.workers,
+            http_listen = %snap.http_proxy.listen,
+            http_workers = snap.http_proxy.workers,
+            socks_listen = %snap.socks_proxy.listen,
+            socks_workers = snap.socks_proxy.workers,
+            socks_disabled = snap.socks_proxy.disabled,
             allow_hosts = snap.http_proxy.policy.allow_hosts.len(),
             deny_hosts = snap.http_proxy.policy.deny_hosts.len(),
-            outbound_iface = eg.iface.as_deref().unwrap_or(""),
-            parent_proxy = eg.parent.as_ref().map(|p| p.addr.to_string()).unwrap_or_default(),
+            outbound_iface = he.iface.as_deref().unwrap_or(""),
+            parent_proxy = he
+                .parent
+                .as_ref()
+                .map(|p| p.addr.to_string())
+                .unwrap_or_default(),
             "Atur Proxy started"
         );
     }
 
-    let workers = start_http_proxy(Arc::clone(&conf), Arc::clone(&egress), shutdown.clone())?;
+    let snap = conf.load();
+    if !snap.http_enabled() && !snap.socks_enabled() {
+        return Err(AturError::config_with_hint(
+            "both HTTP and SOCKS listeners are disabled",
+            "omit --no-http/--no-socks, or set http_proxy.listen / socks_proxy.listen",
+        ));
+    }
+
+    let mut workers = Vec::new();
+    if snap.http_enabled() {
+        workers.push(start_http_proxy(
+            Arc::clone(&conf),
+            Arc::clone(&http_egress),
+            shutdown.clone(),
+        )?);
+    }
+    if snap.socks_enabled() {
+        workers.push(start_socks_proxy(
+            Arc::clone(&conf),
+            Arc::clone(&socks_egress),
+            shutdown.clone(),
+        )?);
+    }
 
     shutdown::cancelled(&shutdown).await;
-    workers.join();
+    ProxyWorkers::join_all(workers);
 
     if cli.background {
         daemon::remove_pid();
