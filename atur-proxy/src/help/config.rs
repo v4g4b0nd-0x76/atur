@@ -55,6 +55,9 @@ pub struct AturConf {
     /// ROBERT-style host detector (categories, homograph, typosquat).
     #[serde(default)]
     pub detector: atur_detector::DetectorConfig,
+    /// Secure DNS (DoH / Worker / local DoH bind).
+    #[serde(default)]
+    pub dns: atur_dns::DnsConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -207,6 +210,8 @@ pub struct ConfOverrides {
     pub block_categories: Option<Vec<String>>,
     pub homograph: Option<bool>,
     pub typosquat: Option<bool>,
+    pub dns_enabled: Option<bool>,
+    pub dns_profile: Option<String>,
 }
 
 impl AturConf {
@@ -355,6 +360,12 @@ impl AturConf {
         }
         if let Some(t) = o.typosquat {
             self.detector.typosquat = t;
+        }
+        if let Some(en) = o.dns_enabled {
+            self.dns.enabled = en;
+        }
+        if let Some(profile) = &o.dns_profile {
+            self.dns.profile = profile.clone();
         }
     }
 

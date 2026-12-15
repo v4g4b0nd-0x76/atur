@@ -357,7 +357,7 @@ pub async fn open_to_destination(
 ) -> Result<TcpStream, AturError> {
     match &plan.parent {
         None => {
-            let addr = lookup_addr(host, port)?;
+            let addr = lookup_addr(host, port).await?;
             connect_with_egress(addr, plan).await
         }
         Some(parent) => match parent.kind {
@@ -377,16 +377,24 @@ pub async fn open_to_destination(
     }
 }
 
-fn lookup_addr(host: &str, port: u16) -> Result<SocketAddr, AturError> {
+async fn lookup_addr(host: &str, port: u16) -> Result<SocketAddr, AturError> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(SocketAddr::new(ip, port));
+    }
+    if let Some(res) = crate::help::dns_runtime::try_lookup(host, port).await {
+        return res.map_err(|e| {
+            AturError::io_with_hint(
+                format!("atur-dns failed for `{host}:{port}`: {e}"),
+                "check `atur-proxy dns status` / Worker / DoH config",
+            )
+        });
     }
     (host, port)
         .to_socket_addrs()
         .map_err(|e| {
             AturError::io_with_hint(
                 format!("DNS/resolve failed for `{host}:{port}`: {e}"),
-                "check the hostname and network DNS settings",
+                "check the hostname and network DNS settings, or enable `atur-proxy --dns`",
             )
         })?
         .next()

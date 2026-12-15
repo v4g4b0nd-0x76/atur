@@ -1,0 +1,4 @@
+name = "atur-dns-relay"
+main = "../assets/relay_worker.js"
+compatibility_date = "2024-11-01"
+workers_dev = true

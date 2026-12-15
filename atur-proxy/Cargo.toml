@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 atur-detector = { path = "../atur-detector" }
 atur-tracker = { path = "../atur-tracker" }
+atur-dns = { path = "../atur-dns" }
 ctrlc = "3"
 serde_json = "1"
 regex = "1"

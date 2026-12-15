@@ -11,6 +11,7 @@ use clap_complete::{Shell, generate};
 use crate::AturError;
 use crate::help::config::{ConfOverrides, UpstreamProxyKind};
 use crate::help::detector_cmd::DetectorCli;
+use crate::help::dns_cmd::DnsCli;
 use crate::help::scan_cmd::ScanCli;
 use crate::help::sysproxy::SysproxyCli;
 
@@ -265,6 +266,8 @@ pub enum Command {
     Detector(DetectorCli),
     /// Request scan journal (browser companion + optional MITM)
     Scan(ScanCli),
+    /// Secure DNS (DoH, Worker relay, autotune, local DoH bind)
+    Dns(DnsCli),
     /// Print shell tab-completion script (bash/zsh/fish/…)
     Completions {
         /// Shell to generate completions for
@@ -397,6 +400,14 @@ pub struct ServeArgs {
     /// Enable detector category (repeatable), e.g. malware,ads_trackers,phishing
     #[arg(long = "block-category", value_name = "CAT")]
     pub block_categories: Vec<String>,
+
+    /// Enable atur-dns for egress hostname resolution
+    #[arg(long)]
+    pub dns: bool,
+
+    /// DNS profile: iran | china | secure
+    #[arg(long = "dns-profile", value_name = "PROFILE")]
+    pub dns_profile: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -444,6 +455,8 @@ impl ServeArgs {
                 .then(|| self.block_categories.clone()),
             homograph: None,
             typosquat: None,
+            dns_enabled: self.dns.then_some(true),
+            dns_profile: self.dns_profile.clone(),
         }
     }
 }

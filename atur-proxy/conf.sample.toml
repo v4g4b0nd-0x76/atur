@@ -107,6 +107,35 @@ userscripts = true
 managed_policy = true
 
 # -----------------------------------------------------------------------------
+# Secure DNS (atur-dns) — DoH / Cloudflare Worker / local DoH for VPNs
+# CLI: --dns --dns-profile iran
+#      atur-proxy dns setup worker|doh|doh-bind|apps-script
+#      atur-proxy dns autotune --country IR --apply
+#      atur-proxy dns resolve example.com
+# NOTE: custom domain + Orange Cloud for Worker (*.workers.dev often blocked in Iran)
+# -----------------------------------------------------------------------------
+[dns]
+enabled = false
+secure_only = true
+profile = "secure"
+# doh = ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]
+# overrides = ["dev.local=127.0.0.1"]
+auto_update = true
+# feed_url = "https://github.com/v4g4b0nd-0x76/atur/releases/download/dns-latest"
+
+[dns.local_doh]
+enabled = false
+bind = "127.0.0.1:8453"
+hostname = "atur-dns.local"
+tls = false
+
+# [[dns.relays]]
+# transport = "direct"          # or apps_script
+# url = "https://dns.example.com/"
+# key = "<base64 32-byte RELAY_KEY>"
+# resolve_manual = true
+
+# -----------------------------------------------------------------------------
 # Scan / tracker (atur-proxy scan …) — browser companion then opt-in MITM
 # Defaults live in CLI flags; this section documents recommended settings.
 # -----------------------------------------------------------------------------

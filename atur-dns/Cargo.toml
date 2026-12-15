@@ -1,0 +1,38 @@
+[package]
+name = "atur-dns"
+edition = "2024"
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Secure DNS for atur-proxy: DoH, Cloudflare Worker relay, discovery, local DoH bind"
+
+[dependencies]
+aes-gcm = "0.10"
+arc-swap = "1"
+base64 = "0.22"
+hmac = "0.12"
+lru = "0.12"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = [
+    "net",
+    "io-util",
+    "rt",
+    "sync",
+    "macros",
+    "time",
+] }
+toml = "0.8"
+tracing = "0.1"
+hex = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

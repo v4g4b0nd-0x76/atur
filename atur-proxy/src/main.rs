@@ -9,6 +9,8 @@ use atur_proxy::help::cli::{print_dim, print_header, print_ok, println_cmd_examp
 use atur_proxy::help::config::{AturConf, SAMPLE_CONFIG_TOML, write_sample_config};
 use atur_proxy::help::detector_cmd;
 use atur_proxy::help::detector_runtime;
+use atur_proxy::help::dns_cmd;
+use atur_proxy::help::dns_runtime;
 use atur_proxy::help::scan_cmd;
 use atur_proxy::help::system::EgressPlan;
 use atur_proxy::help::{daemon, shutdown, sysproxy};
@@ -70,6 +72,25 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some(Command::Dns(dns)) => {
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    atur_proxy::AturError::process(format!("runtime build failed: {e}")).report();
+                    return ExitCode::FAILURE;
+                }
+            };
+            match rt.block_on(dns_cmd::run(dns)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    err.report();
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some(Command::Serve(serve)) => dispatch_serve(serve),
         None => dispatch_serve(cli.serve),
     }
@@ -181,6 +202,10 @@ async fn tokio_main(cli: ServeArgs) -> Result<(), AturError> {
         let socks_bg = Arc::clone(&socks_egress);
         AturConf::load_hot_reload(&path, overrides, move |c| {
             detector_runtime::reload_from_config(&c.detector);
+            let dns_cfg = c.dns.clone();
+            tokio::spawn(async move {
+                dns_runtime::reload_from_config(&dns_cfg).await;
+            });
             if let Err(e) = rebuild_egress(c, &http_bg, &socks_bg) {
                 tracing::warn!(error = %e, "egress plan rebuild failed on reload");
             }
@@ -197,6 +222,24 @@ async fn tokio_main(cli: ServeArgs) -> Result<(), AturError> {
     {
         let snap = conf.load();
         detector_runtime::install_global(detector_runtime::init_detector(&snap.detector));
+        dns_runtime::install_global(dns_runtime::init_resolver(&snap.dns).await);
+        if snap.dns.enabled && snap.dns.local_doh.enabled {
+            let dns_cfg = snap.dns.clone();
+            let shutdown_doh = shutdown.clone();
+            tokio::spawn(async move {
+                if let Some(res) = dns_runtime::current() {
+                    let bind = dns_cfg.local_doh.bind.clone();
+                    tokio::select! {
+                        r = atur_dns::local_doh::serve_http(&bind, res) => {
+                            if let Err(e) = r {
+                                tracing::warn!(error = %e, "local DoH stopped");
+                            }
+                        }
+                        _ = shutdown_doh.cancelled() => {}
+                    }
+                }
+            });
+        }
     }
     rebuild_egress(&conf.load(), &http_egress, &socks_egress)?;
 

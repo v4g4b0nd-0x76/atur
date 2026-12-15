@@ -6,6 +6,35 @@
 
 HTTP + SOCKS5 forward proxy (`atur-proxy`): thread-per-core workers, keep-alive / CONNECT tunnels, upstream pooling, and per-request policy.
 
+## Sections
+
+| Section | What |
+|---------|------|
+| [Install](#install) | Prebuilt / source install |
+| [Workers](#workers) | Thread-per-core dataplane |
+| [Request path](#request-path) | Per-connection pipeline |
+| [Policy](#policy) | Host ACL + egress |
+| [Detector](#detector-atur-detector) | Category / homograph firewall |
+| [Secure DNS](#secure-dns-atur-dns) | DoH / Worker / local DoH |
+| [Usage guide](#usage-guide) | Sample commands (proxy, firewall, detector, DNS) |
+| [Release](#release) | Version bump + GitHub assets |
+| [sysproxy](#point-clients-at-atur-sysproxy) | OS / browser proxy settings |
+| [Completions](#shell-tab-completion--colors) | Shell tab-complete |
+| [Layout](#layout) | Repo map |
+
+### Usage guide map
+
+| Subsection | What |
+|------------|------|
+| [Proxy dataplane](#proxy-dataplane) | Listen / workers / parent proxy |
+| [Host firewall (ACL)](#host-firewall-acl-policy) | `--allow-host` / `--deny-host` |
+| [Tune the detector](#tune-the-detector-category-firewall) | Categories, explain, browser companion |
+| [Tune the DNS resolver](#tune-the-dns-resolver) | Autotune, Worker, DoH fallback, local DoH |
+| [Combined stacks](#combined-stacks) | Detector + DNS together |
+| [Point clients](#point-clients-at-atur) | `sysproxy` quick start |
+| [Scan](#scan--traffic-journal) | Request journal |
+| [Config helpers](#config-helpers) | `config init` / sample |
+
 ## Install
 
 Prebuilt binaries (Linux / macOS, x86_64 + aarch64) from GitHub Releases:
@@ -135,22 +164,17 @@ flowchart TD
 
 ROBERT-style host firewall on the HTTP/SOCKS policy path: category lists, UTS #39-style
 homograph / brand spoof detection, typosquat heuristics, and a daily GitHub asset pack.
-
-```bash
-atur-proxy --detector --block-category malware --block-category ads_trackers
-atur-proxy detector update
-atur-proxy detector status
-atur-proxy detector explain аmazon.com
-atur-proxy detector browser install    # uBO filter + userscripts
-```
-
-Config: `[detector]` in `atur.toml` (see `conf.sample.toml`). Pack feed (rolling):
-
-`https://github.com/v4g4b0nd-0x76/atur/releases/download/detector-latest/`
+Pack feed: `https://github.com/v4g4b0nd-0x76/atur/releases/download/detector-latest/`
 
 **Limits:** domain blocks stop third-party ads/trackers; same-origin YouTube/Spotify player
-ads need the browser companion (L1) or optional Phase 3 MITM — see
-`atur-detector/docs/streaming-ads.md` and `streaming-mitm-design.md`.
+ads need the browser companion — see `atur-detector/docs/streaming-ads.md`.
+
+## Secure DNS (`atur-dns`)
+
+Bypass ISP DNS poisoning for **proxy egress** (and optional local DoH for VPN apps). Does **not**
+bypass IP/SNI/DPI blocks — pair with a tunnel when needed. Prefer a **custom domain + Orange Cloud**
+for Cloudflare Workers (`*.workers.dev` is often filtered in Iran). Details:
+[`atur-dns/docs/README.md`](atur-dns/docs/README.md).
 
 ```mermaid
 flowchart LR
@@ -160,44 +184,195 @@ flowchart LR
   Parent --> Dest
 ```
 
-## Run
+## Usage guide
 
-No config file required — defaults listen on `0.0.0.0:8080` (HTTP) and `0.0.0.0:1080` (SOCKS5):
+Sample commands for common modes. Defaults: HTTP `0.0.0.0:8080`, SOCKS5 `0.0.0.0:1080`.
+Config: `atur-proxy config init` → edit `atur.toml` (see `conf.sample.toml`).
+
+### Proxy dataplane
 
 ```bash
-atur-proxy
+atur-proxy                                    # HTTP + SOCKS, built-in defaults
 atur-proxy --listen 127.0.0.1:8080 --socks-listen 127.0.0.1:1080 --workers 4
 atur-proxy --socks-workers 2 --socks-cores 0,1
-atur-proxy --no-http          # SOCKS5 only
-atur-proxy --no-socks         # HTTP only
-atur-proxy --deny-host evil.example --outbound-interface eth1
-atur-proxy --upstream 127.0.0.1:9050 --upstream-kind socks5
-
-# commented sample config
-atur-proxy config init                 # → ./atur.toml
-atur-proxy config init -o ~/.config/atur/atur.toml
-atur-proxy config sample               # print to stdout
+atur-proxy --no-http                          # SOCKS only
+atur-proxy --no-socks                         # HTTP only
 atur-proxy --config atur.toml --hotreload
+atur-proxy --background                       # daemon
+atur-proxy --foreground                       # attach to daemon logs
 
-# from source
-cargo run -p atur-proxy --release
-cargo run -p atur-proxy --release -- --listen 0.0.0.0:8080 --workers 2
-
-cargo run -p atur-proxy --release --example bench_http_proxy -- 64 8 1
-cargo run -p atur-proxy --release --example bench_socks_proxy -- 64 8 1
-# CONCURRENCY DURATION_SECS WORKERS
+# parent proxy / egress NIC
+atur-proxy --upstream 127.0.0.1:9050 --upstream-kind socks5
+atur-proxy --outbound-interface eth1
 ```
 
 | Flag | Default |
 |------|---------|
 | `--listen` / `-l` | `0.0.0.0:8080` |
 | `--socks-listen` | `0.0.0.0:1080` |
-| `--workers` / `-w` | `1` (also SOCKS unless `--socks-workers`) |
+| `--workers` / `-w` | `1` |
 | `--socks-workers` | same as `--workers` |
-| `--cores` / `--socks-cores` | unset (worker index) |
-| `--no-http` / `--no-socks` | both listeners on |
-| `--allow-host` / `--deny-host` | empty (allow all; applies to HTTP + SOCKS) |
+| `--cores` / `--socks-cores` | unset |
 | `--log` | `info` |
+
+### Host firewall (ACL policy)
+
+Manual allow/deny on CONNECT / HTTP / SOCKS hosts (`deny` wins; non-empty `--allow-host` = allow-list):
+
+```bash
+# block specific hosts
+atur-proxy --deny-host ads.example --deny-host tracker.example
+
+# allow-list only (everything else denied)
+atur-proxy --allow-host api.example --allow-host cdn.example
+
+# same rules via TOML: [http_proxy.policy] / [socks_proxy.policy]
+#   deny_hosts = ["evil.example"]
+#   allow_hosts = []
+atur-proxy --config atur.toml --hotreload
+```
+
+### Tune the detector (category firewall)
+
+```bash
+# refresh pack from GitHub
+atur-proxy detector update
+atur-proxy detector status
+
+# explain a verdict (homograph / category / typosquat)
+atur-proxy detector explain аmazon.com
+atur-proxy detector explain doubleclick.net
+
+# run proxy with detector on
+atur-proxy --detector
+atur-proxy --detector --block-category malware
+atur-proxy --detector --block-category malware --block-category ads_trackers --block-category phishing
+
+# local pack dir (skip feed) + config
+atur-proxy --detector --detector-assets /var/lib/atur/detector-pack
+# [detector] in atur.toml: enabled, categories, homograph, typosquat, auto_update, on_error
+
+# browser companion (uBO filter / userscripts) — for same-origin ads
+atur-proxy detector browser install
+atur-proxy detector browser status
+atur-proxy detector browser uninstall
+```
+
+### Tune the DNS resolver
+
+`atur-proxy dns serve` (and `--dns` on the proxy) use the **same stack** from `atur.toml`
+`[dns]`: **relays first** (Cloudflare Worker / Apps Script), then **DoH list** as fallback,
+then discovered pack URLs. Order is fixed in code — put the Worker in `[[dns.relays]]`
+and keep `doh = [...]` for fallbacks.
+
+```bash
+# 1) seed DoH fallbacks (IP-literal — no ISP resolve for the resolver host)
+atur-proxy dns setup doh
+
+# 2) attach Worker (writes [[dns.relays]] + key into atur.toml)
+atur-proxy dns gen-key
+atur-proxy dns setup worker --url https://atur-dns-relay.example.workers.dev/
+# prefer custom domain + Orange Cloud in Iran
+
+# optional: Apps Script hop as another relay (tried in list order with Worker)
+atur-proxy dns setup apps-script --url 'https://script.google.com/macros/s/.../exec'
+
+# 3) Worker-first profile on censored networks
+atur-proxy dns setup profile iran    # or china / secure
+
+# 4) verify which backend won (want backend: worker:relay0)
+atur-proxy dns resolve example.com
+atur-proxy dns status
+
+# 5) local DoH for VPN apps — uses that same Worker→DoH stack
+atur-proxy dns setup doh-bind
+atur-proxy dns serve                 # http://127.0.0.1:8453/dns-query
+atur-proxy dns serve -c ~/.config/atur/atur.toml --bind 127.0.0.1:8453
+```
+
+Example `[dns]` after setup (Worker first, DoH fallback):
+
+```toml
+[dns]
+enabled = true
+secure_only = true
+profile = "iran"
+doh = [
+  "https://1.1.1.1/dns-query",
+  "https://8.8.8.8/dns-query",
+  "https://9.9.9.9/dns-query",
+]
+
+[[dns.relays]]
+transport = "direct"
+url = "https://atur-dns-relay.example.workers.dev/"
+key = "<base64 RELAY_KEY — same as Worker secret>"
+resolve_manual = true
+```
+
+Other DNS commands:
+
+```bash
+# status / debug / compare to system
+atur-proxy dns status
+atur-proxy dns test --host youtube.com
+atur-proxy dns test --autotune
+
+# country-aware auto-tune (writes profile + doh; keeps relays)
+atur-proxy dns autotune --country IR --apply
+
+# custom host → IP / drop
+atur-proxy dns override set 'dev.local=127.0.0.1'
+atur-proxy dns override set '*.ads.test=drop'
+atur-proxy dns override list
+
+# refresh obscure DoH pack from GitHub
+atur-proxy dns update
+atur-proxy dns resolvers list
+
+# enable same stack on proxy egress
+atur-proxy --dns --dns-profile iran
+atur-proxy --config atur.toml --dns --detector
+
+./scripts/qa-dns.sh
+```
+
+### Combined stacks
+
+```bash
+# detector + secure DNS + loopback listeners
+atur-proxy --listen 127.0.0.1:8080 --socks-listen 127.0.0.1:1080 \
+  --detector --block-category malware --block-category ads_trackers \
+  --dns --dns-profile iran
+
+# full config file
+atur-proxy --config ~/.config/atur/atur.toml --hotreload
+```
+
+### Point clients at atur
+
+```bash
+atur-proxy sysproxy status
+atur-proxy sysproxy set --http http://127.0.0.1:8080
+atur-proxy sysproxy app set browser --http http://127.0.0.1:8080
+atur-proxy sysproxy unset
+```
+
+### Scan / traffic journal
+
+```bash
+atur-proxy scan start --browser chrome
+atur-proxy scan view
+atur-proxy scan stop
+```
+
+### Config helpers
+
+```bash
+atur-proxy config init                 # → ./atur.toml
+atur-proxy config init -o ~/.config/atur/atur.toml
+atur-proxy config sample               # print commented sample
+```
 
 ## Release
 
@@ -217,23 +392,17 @@ Assets: `atur-proxy-<ver>-<target>.tar.gz` + `.sha256` / `SHA256SUMS` for:
 
 ## Point clients at atur (`sysproxy`)
 
-Configure the OS desktop proxy or a known app without starting the dataplane:
+More `sysproxy` options beyond the [Usage guide](#point-clients-at-atur):
 
 ```bash
-atur-proxy sysproxy status
-atur-proxy sysproxy set --http http://127.0.0.1:8080          # GNOME / macOS
-atur-proxy sysproxy set --also-env --dry-run                  # preview
-atur-proxy sysproxy unset
+atur-proxy sysproxy set --also-env --dry-run                  # preview env export
 atur-proxy sysproxy services                                  # macOS NIC names
-
 atur-proxy sysproxy app list
-atur-proxy sysproxy app set browser --http http://127.0.0.1:8080   # Chrome/Firefox/Safari via system+files
 atur-proxy sysproxy app show browser
 atur-proxy sysproxy app set firefox --http http://127.0.0.1:8080
 atur-proxy sysproxy app set chrome --http http://127.0.0.1:8080
 atur-proxy sysproxy app unset browser
 ```
-
 
 If `--http` is omitted, the URL is derived from `http_proxy.listen` in `--config` / `atur.toml` (`0.0.0.0:8080` → `http://127.0.0.1:8080`).
 
@@ -258,7 +427,9 @@ atur-proxy completions fish > ~/.config/fish/completions/atur-proxy.fish
 
 | Path | Role |
 |------|------|
-| `atur-proxy/src/main.rs` | Entry: serve / sysproxy / completions |
+| `atur-proxy/src/main.rs` | Entry: serve / sysproxy / detector / dns / scan |
+| `atur-dns/` | Secure DNS library + Worker assets |
+| `atur-detector/` | Host category firewall pack |
 | `atur-proxy/src/help/cli.rs` | Clap tree, colors, shell completions |
 | `atur-proxy/src/help/sysproxy.rs` | OS + app/browser proxy configuration |
 | `atur-proxy/src/help/config.rs` | TOML + hot-reload |

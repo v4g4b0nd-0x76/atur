@@ -1097,7 +1097,7 @@ async fn handle_scan_client(
         ev.method = Some("CONNECT".into());
         let _ = store.append(ev);
 
-        let upstream = TcpStream::connect((host.as_str(), port))
+        let upstream = dns_connect_host(&host, port)
             .await
             .map_err(|e| format!("upstream connect: {e}"))?;
 
@@ -1125,9 +1125,7 @@ async fn handle_scan_client(
 
     // Minimal forward
     let (host, port, path) = parse_absolute_http(target);
-    let mut upstream = TcpStream::connect((host.as_str(), port))
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut upstream = dns_connect_host(&host, port).await?;
     let origin_req =
         format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     // Prefer original head rewritten — for simplicity send reconstructed
@@ -1569,4 +1567,14 @@ fn load_identity(name: Option<&str>) -> Result<Option<IdentityProfile>, AturErro
     Ok(Some(
         fingerprint::pick(name, &profiles).map_err(|e| AturError::config(e.to_string()))?,
     ))
+}
+
+async fn dns_connect_host(host: &str, port: u16) -> Result<TcpStream, String> {
+    if let Some(res) = crate::help::dns_runtime::try_lookup(host, port).await {
+        let addr = res.map_err(|e| e.to_string())?;
+        return TcpStream::connect(addr).await.map_err(|e| e.to_string());
+    }
+    TcpStream::connect((host, port))
+        .await
+        .map_err(|e| e.to_string())
 }

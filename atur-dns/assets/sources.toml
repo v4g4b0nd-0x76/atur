@@ -1,0 +1,20 @@
+# Upstream DoH lists for `atur-proxy dns update`.
+# Prefer nofilter / uncensored / bootstrap-IP fields when present.
+
+[[source]]
+name = "dohduuh-doh-servers"
+url = "https://raw.githubusercontent.com/dohduuh/DNS-over-HTTPS/master/doh-servers.json"
+format = "json"
+prefer_nofilter = true
+
+[[source]]
+name = "cslev-encrypted-dns"
+url = "https://raw.githubusercontent.com/cslev/encrypted_dns_resolvers/main/data/dns_resolvers_data_20231212.json"
+format = "json"
+prefer_nofilter = true
+
+[[source]]
+name = "disposable-public-dns-doh"
+url = "https://raw.githubusercontent.com/disposable/public-dns/main/txt/resolvers-doh.txt"
+format = "txt"
+prefer_nofilter = true
