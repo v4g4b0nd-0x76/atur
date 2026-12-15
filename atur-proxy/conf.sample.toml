@@ -156,6 +156,20 @@ tls = false
 # direct = ["example.org"]
 
 # -----------------------------------------------------------------------------
+# Managed Tor (CLI state: ~/.config/atur/tor.toml; runtime: ~/.local/share/atur/tor/).
+# Modes: vanilla | snowflake | obfs4 | webtunnel
+# CLI: atur-proxy tor doctor|install-pt|up --vanilla|--snowflake|--obfs4|--webtunnel|down|status|check
+# Then: atur-proxy --upstream 127.0.0.1:19050 --upstream-kind socks5
+# PT: atur-proxy tor install-pt → ~/.local/share/atur/tor/bin/lyrebird
+# obfs4/webtunnel need --bridge lines from https://bridges.torproject.org/
+# Does not edit /etc/tor/torrc or change host routes.
+# -----------------------------------------------------------------------------
+# [tor]
+# socks_port = 19050
+# tor_bin = "/usr/bin/tor"
+# pt_bin = "~/.local/share/atur/tor/bin/lyrebird"
+
+# -----------------------------------------------------------------------------
 # Scan / tracker (atur-proxy scan …) — browser companion then opt-in MITM
 # Defaults live in CLI flags; this section documents recommended settings.
 # -----------------------------------------------------------------------------

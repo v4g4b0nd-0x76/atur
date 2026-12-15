@@ -14,6 +14,8 @@ pub mod scan_cmd;
 pub mod shutdown;
 pub mod sysproxy;
 pub mod system;
+pub mod tor;
+pub mod tor_cmd;
 pub mod traffic_relay;
 pub mod vpn;
 pub mod vpn_cmd;

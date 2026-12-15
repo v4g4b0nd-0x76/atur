@@ -14,6 +14,7 @@ use atur_proxy::help::dns_runtime;
 use atur_proxy::help::node_cmd;
 use atur_proxy::help::scan_cmd;
 use atur_proxy::help::system::EgressPlan;
+use atur_proxy::help::tor_cmd;
 use atur_proxy::help::vpn_cmd;
 use atur_proxy::help::{daemon, relay_cmd, shutdown, sysproxy, traffic_relay};
 use atur_proxy::net::listen::{ProxyWorkers, start_http_proxy, start_socks_proxy};
@@ -140,6 +141,25 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some(Command::Tor(tor)) => {
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    atur_proxy::AturError::process(format!("runtime build failed: {e}")).report();
+                    return ExitCode::FAILURE;
+                }
+            };
+            match rt.block_on(tor_cmd::run(tor)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    err.report();
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some(Command::Vpn(vpn)) => {
             let rt = match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()

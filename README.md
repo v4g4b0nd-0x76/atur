@@ -17,6 +17,7 @@ HTTP + SOCKS5 forward proxy (`atur-proxy`): thread-per-core workers, keep-alive 
 | [Detector](#detector-atur-detector) | Category / homograph firewall |
 | [Secure DNS](#secure-dns-atur-dns) | DoH / Worker / local DoH |
 | [VPN / nodes](#vpn--nodes-isolated-by-default) | v2rayN nodes, Xray/sing-box, providers |
+| [Tor](#tor-vanilla--snowflake--obfs4--webtunnel) | Managed Tor + [install guide](atur-proxy/docs/tor.md) |
 | [Usage guide](#usage-guide) | Sample commands (proxy, firewall, detector, DNS) |
 | [Release](#release) | Version bump + GitHub assets |
 | [sysproxy](#point-clients-at-atur-sysproxy) | OS / browser proxy settings |
@@ -32,6 +33,7 @@ HTTP + SOCKS5 forward proxy (`atur-proxy`): thread-per-core workers, keep-alive 
 | [Tune the detector](#tune-the-detector-category-firewall) | Categories, explain, browser companion |
 | [Tune the DNS resolver](#tune-the-dns-resolver) | Autotune, Worker, DoH fallback, local DoH |
 | [VPN / nodes](#vpn--nodes-cli) | Import, test, connect-best, providers |
+| [Tor CLI](#tor-cli) | Install guide + `tor up --vanilla|--snowflake|--obfs4|--webtunnel` |
 | [Combined stacks](#combined-stacks) | Detector + DNS together |
 | [Point clients](#point-clients-at-atur) | `sysproxy` quick start |
 | [Scan](#scan--traffic-journal) | Request journal |
@@ -240,6 +242,35 @@ atur-proxy vpn doctor
 ```
 
 QA: `scripts/qa-vpn-node.sh` (Linux + macOS; no live VPN required).
+
+## Tor (vanilla / Snowflake / obfs4 / WebTunnel)
+
+Managed little-t Tor. atur writes a private `torrc`, optionally starts a
+pluggable-transport binary (`lyrebird` preferred — covers snowflake+obfs4+webtunnel),
+and exposes a loopback SOCKS port (`127.0.0.1:19050` by default). Listeners then use
+the existing parent SOCKS path. This does not change host routes.
+
+| Mode | Flag | PT | Bridges |
+|------|------|----|---------|
+| Vanilla | `--vanilla` | none | direct consensus |
+| Snowflake | `--snowflake` | lyrebird / snowflake-client | built-in CDN lines (or `--bridge`) |
+| obfs4 | `--obfs4` | lyrebird / obfs4proxy | **required** `--bridge` from [bridges.torproject.org](https://bridges.torproject.org/) |
+| WebTunnel | `--webtunnel` | lyrebird | **required** `--bridge` |
+
+```bash
+atur-proxy tor doctor
+atur-proxy tor install-pt          # go install lyrebird → ~/.local/share/atur/tor/bin
+atur-proxy tor up --vanilla
+atur-proxy tor up --snowflake
+atur-proxy tor up --obfs4 --bridge 'obfs4 …'
+atur-proxy tor up --webtunnel --bridge 'webtunnel …'
+atur-proxy --upstream 127.0.0.1:19050 --upstream-kind socks5
+atur-proxy tor check
+atur-proxy tor status
+atur-proxy tor down
+```
+
+Full install + troubleshooting: [`atur-proxy/docs/tor.md`](atur-proxy/docs/tor.md).
 
 ## Usage guide
 
@@ -476,6 +507,53 @@ atur-proxy vpn doctor
 
 Isolated by default. System mode needs Linux root and `--i-understand-system-tunnel`.
 
+### Tor CLI
+
+Installation and modes are documented in
+[`atur-proxy/docs/tor.md`](atur-proxy/docs/tor.md). Short path:
+
+#### Tor installation guide
+
+1. **Install `tor`** (atur spawns its own process; system `/etc/tor/torrc` is unused):
+
+```bash
+# Debian/Ubuntu
+sudo apt install tor
+# macOS: brew install tor
+```
+
+2. **Install a pluggable transport** (needed for snowflake / obfs4 / webtunnel; not for vanilla):
+
+```bash
+# Recommended — lyrebird → ~/.local/share/atur/tor/bin (needs Go ≥ 1.22 + git)
+atur-proxy tor install-pt
+
+# Or partial apt packages (no WebTunnel):
+# sudo apt install snowflake-client obfs4proxy
+
+# Or copy lyrebird from the Tor Expert Bundle:
+# https://www.torproject.org/download/tor/
+```
+
+3. **Verify**, then bring Tor up and point atur at the SOCKS hop:
+
+```bash
+atur-proxy tor doctor
+atur-proxy tor up --vanilla                   # no PT
+atur-proxy tor up --snowflake                 # SOCKS on 127.0.0.1:19050
+atur-proxy tor up --obfs4 --bridge 'obfs4 …'  # bridges: https://bridges.torproject.org/
+atur-proxy tor up --webtunnel --bridge 'webtunnel …'
+atur-proxy tor up --snowflake --no-check      # skip egress probe while bootstrapping
+atur-proxy --upstream 127.0.0.1:19050 --upstream-kind socks5
+atur-proxy tor check
+atur-proxy tor down
+```
+
+Parent `--upstream` skips the Cloudflare traffic relay. Snowflake bootstrap can take
+up to about two minutes; `tor up` waits for the SOCKS port then runs a health check.
+QA script: `./scripts/qa-tor.sh` (vanilla → snowflake; obfs4/webtunnel need `ATUR_OBFS4_BRIDGE` /
+`ATUR_WEBTUNNEL_BRIDGE`). Override binaries with `--tor-bin` / `--pt-bin`.
+
 ### Combined stacks
 
 ```bash
@@ -548,7 +626,7 @@ If `--http` is omitted, the URL is derived from `http_proxy.listen` in `--config
 
 ## Shell tab completion + colors
 
-Completions cover **all** subcommands including `dns`, `node`, `vpn`, and `relay` (flags + value enums such as `--relay` / `--mode` → `auto` `cf` `chain`).
+Completions cover **all** subcommands including `dns`, `node`, `vpn`, `relay`, and `tor` (flags + value enums such as `--relay` / `--mode` → `auto` `cf` `chain`, `tor up --transport` → `vanilla` `snowflake` `obfs4` `webtunnel`).
 
 ```bash
 # one-shot install (auto-detects $SHELL → zsh/bash/fish/…)
@@ -568,7 +646,8 @@ atur-proxy completions --install --shell fish
 
 After install, tab-complete e.g. `atur-proxy node <TAB>`, `atur-proxy vpn up --provider <TAB>`,
 `atur-proxy dns setup profile <TAB>`, `--dns-profile <TAB>`, `atur-proxy relay <TAB>`,
-`atur-proxy relay setup worker --mode <TAB>`, `atur-proxy --relay <TAB>`.
+`atur-proxy relay setup worker --mode <TAB>`, `atur-proxy --relay <TAB>`,
+`atur-proxy tor <TAB>`, `atur-proxy tor up --transport <TAB>`.
 Re-run `atur-proxy completions --install` after upgrading the binary so new flags show up.
 
 `--help` uses colored clap styles; `sysproxy` output uses ANSI colors (honors `NO_COLOR`).
@@ -592,6 +671,8 @@ Dataplane changes belong in `atur-proxy/src/net`: accept loop, HTTP/SOCKS handli
 Worker and Apps Script sources live under `atur-dns/assets`. `dns setup` prints the DNS relay. `relay setup` prints the traffic Worker (`relay_proxy_worker.js`) and the thin Apps Script hop. Prefer a custom domain; `*.workers.dev` is often filtered. Share one `RELAY_KEY`. Do not commit keys, subscription URLs, or `nodes.toml`.
 
 Traffic relay runtime is `help/traffic_relay`: one WebSocket to the Worker (`/ws`, binary frames), an encrypted `POST` hop through Apps Script when that socket fails, and a direct dial to `front_ip` for Google/YouTube on port 443. `net/pipe.rs` is the upstream (real TCP or an in-process pipe). HTTP CONNECT, plain HTTP, and SOCKS call `egress::open_pipe`. Idle TCP is pooled; relay pipes are not. A parent proxy skips the relay so the hop is not tunneled through itself.
+
+Managed Tor (`help/tor`, `tor_cmd`) mirrors the node engine pattern: private torrc under `~/.local/share/atur/tor/`, PID in `~/.config/atur/tor.toml`, lyrebird in `…/tor/bin` (or PATH), loopback SOCKS only. Modes: vanilla / snowflake / obfs4 / webtunnel. Listeners attach with `--upstream … --upstream-kind socks5`.
 
 Slow-path CLI (vpn connect, node probe, dns autotune) should use the rainbow-cat wait helper in `help/wait_anim.rs`. Benign client cancels (`Broken pipe` on CDN tunnels) log at debug, not warn.
 

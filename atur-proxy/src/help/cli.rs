@@ -17,6 +17,7 @@ use crate::help::node_cmd::NodeCli;
 use crate::help::relay_cmd::RelayCli;
 use crate::help::scan_cmd::ScanCli;
 use crate::help::sysproxy::SysproxyCli;
+use crate::help::tor_cmd::TorCli;
 use crate::help::vpn_cmd::VpnCli;
 
 pub fn header() -> Style {
@@ -392,7 +393,9 @@ pub enum Command {
     Vpn(VpnCli),
     /// Traffic relay Worker + Apps Script hop (not the DNS worker)
     Relay(RelayCli),
-    /// Print or install shell tab-completion (dns, node, vpn, relay, and serve flags)
+    /// Managed Tor + Snowflake (loopback SOCKS hop)
+    Tor(TorCli),
+    /// Print or install shell tab-completion (dns, node, vpn, relay, tor, and serve flags)
     Completions {
         /// Shell to generate for (omit with `--install` to auto-detect from $SHELL)
         #[arg(value_enum)]

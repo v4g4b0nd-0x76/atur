@@ -136,3 +136,33 @@ impl fmt::Display for RelayModeArg {
         f.write_str(self.as_str())
     }
 }
+
+/// Managed Tor transport / PT mode.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum TorTransportArg {
+    /// Direct Tor consensus (no bridges / no PT)
+    Vanilla,
+    /// Snowflake CDN bridges (built-in lines)
+    Snowflake,
+    /// obfs4 bridges (requires `--bridge`)
+    Obfs4,
+    /// WebTunnel bridges (requires `--bridge`)
+    Webtunnel,
+}
+
+impl TorTransportArg {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Vanilla => "vanilla",
+            Self::Snowflake => "snowflake",
+            Self::Obfs4 => "obfs4",
+            Self::Webtunnel => "webtunnel",
+        }
+    }
+}
+
+impl fmt::Display for TorTransportArg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
