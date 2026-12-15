@@ -4,8 +4,7 @@
 //! Handshake paths elsewhere stay on stack buffers so only the payload plane
 //! pays for buffering.
 
-use tokio::io::copy_bidirectional_with_sizes;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional_with_sizes};
 
 use crate::AturError;
 
@@ -14,10 +13,11 @@ const COPY_BUF: usize = 64 * 1024;
 
 /// Relay until either side EOFs or errors.
 #[inline]
-pub async fn relay_bidirectional(
-    left: &mut TcpStream,
-    right: &mut TcpStream,
-) -> Result<(), AturError> {
+pub async fn relay_bidirectional<L, R>(left: &mut L, right: &mut R) -> Result<(), AturError>
+where
+    L: AsyncRead + AsyncWrite + Unpin,
+    R: AsyncRead + AsyncWrite + Unpin,
+{
     copy_bidirectional_with_sizes(left, right, COPY_BUF, COPY_BUF)
         .await
         .map(|_| ())

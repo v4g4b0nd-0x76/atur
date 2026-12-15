@@ -14,6 +14,7 @@ use tracing::{debug, warn};
 use crate::AturError;
 use crate::help::config::AturConf;
 use crate::help::system::egress::{self, EgressPlan};
+use crate::net::pipe::UpstreamConn;
 use crate::net::policy::{Action, BodyMode, Policy, RequestContext, UpstreamTarget};
 use crate::net::relay::relay_bidirectional;
 
@@ -457,8 +458,7 @@ async fn execute_upstream(
 
     if ctx.is_connect() {
         // Policy already allowed — open tunnel; never send 200 on deny path.
-        let upstream =
-            egress::open_to_destination(plan, &host, port, /*for_connect_tunnel=*/ true).await?;
+        let upstream = egress::open_pipe(plan, &host, port, /*for_connect_tunnel=*/ true).await?;
         proxy_connect(client, upstream, &host).await?;
         return Ok(ClientDisposition::Close);
     }
@@ -477,17 +477,16 @@ async fn forward_http(
     let key = egress::pool_key_for(plan, host, port);
     let via_parent = egress::via_http_parent(plan);
     let mut upstream = match pool.take_key(&key) {
-        Some(s) => s,
+        Some(s) => UpstreamConn::Tcp(s),
         None => {
-            egress::open_to_destination(plan, host, port, /*for_connect_tunnel=*/ false).await?
+            egress::open_pipe(plan, host, port, /*for_connect_tunnel=*/ false).await?
         }
     };
 
     let forwarded = rewrite_request_head(ctx, via_parent)?;
     if let Err(e) = upstream.write_all(&forwarded).await {
         debug!(error = %e, host, "pooled upstream write failed; reconnecting");
-        upstream =
-            egress::open_to_destination(plan, host, port, /*for_connect_tunnel=*/ false).await?;
+        upstream = egress::open_pipe(plan, host, port, /*for_connect_tunnel=*/ false).await?;
         upstream
             .write_all(&forwarded)
             .await
@@ -498,6 +497,10 @@ async fn forward_http(
 
     let upstream_ka = match relay_response(&mut upstream, client).await {
         Ok(ka) => ka,
+        Err(e) if e.is_benign_tunnel_close() => {
+            debug!(error = %e, host, "HTTP relay closed (benign)");
+            return Ok(ClientDisposition::Close);
+        }
         Err(e) => {
             warn!(error = %e, host, "HTTP relay failed");
             return Ok(ClientDisposition::Close);
@@ -505,7 +508,9 @@ async fn forward_http(
     };
 
     if upstream_ka {
-        pool.put_key(key, upstream);
+        if let UpstreamConn::Tcp(tcp) = upstream {
+            pool.put_key(key, tcp);
+        }
     }
 
     Ok(if ctx.keepalive() {
@@ -579,7 +584,7 @@ async fn read_http_head(client: &mut TcpStream) -> Result<Option<Vec<u8>>, AturE
 
 async fn proxy_connect(
     client: &mut TcpStream,
-    mut upstream: TcpStream,
+    mut upstream: UpstreamConn,
     domain: &str,
 ) -> Result<(), AturError> {
     client
@@ -596,6 +601,11 @@ async fn proxy_connect(
 
     match relay_bidirectional(client, &mut upstream).await {
         Ok(()) => Ok(()),
+        Err(e) if e.is_benign_tunnel_close() => {
+            // Browser/CDN often abort parallel media connections (esp. YouTube).
+            debug!(error = %e, domain, "CONNECT tunnel closed (benign)");
+            Ok(())
+        }
         Err(e) => {
             warn!(error = %e, domain, "CONNECT tunnel closed with error");
             Ok(())
@@ -605,7 +615,7 @@ async fn proxy_connect(
 
 async fn forward_request_body(
     client: &mut TcpStream,
-    upstream: &mut TcpStream,
+    upstream: &mut UpstreamConn,
     ctx: &RequestContext,
 ) -> Result<(), AturError> {
     let Some(cl) = ctx.content_length() else {
@@ -633,7 +643,7 @@ async fn forward_request_body(
 
 /// Relay one upstream HTTP response to the client. Returns whether upstream is keep-alive.
 async fn relay_response(
-    upstream: &mut TcpStream,
+    upstream: &mut UpstreamConn,
     client: &mut TcpStream,
 ) -> Result<bool, AturError> {
     let mut buf = Vec::with_capacity(4096);

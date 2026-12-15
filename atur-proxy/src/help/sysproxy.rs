@@ -873,9 +873,19 @@ mod browser {
 
     fn set_chrome(ep: &ProxyEndpoints, mode: RunMode) -> Result<(), AturError> {
         let (host, port) = host_port(&ep.http)?;
-        let server = format!("{host}:{port}");
+        // Prefer per-scheme list so HTTPS + SOCKS are explicit. Chrome still
+        // needs QuicAllowed=false or YouTube/QUIC bypasses the HTTP proxy.
+        let mut server = format!("http={host}:{port};https={host}:{port}");
+        if !ep.socks.is_empty() {
+            if let Ok((sh, sp)) = host_port(&ep.socks) {
+                server.push_str(&format!(";socks={sh}:{sp}"));
+            }
+        } else {
+            // Default atur SOCKS listen when caller only passed HTTP.
+            server.push_str(&format!(";socks={host}:1080"));
+        }
         let body = format!(
-            "{{\n  \"ProxyMode\": \"fixed_servers\",\n  \"ProxyServer\": \"{server}\",\n  \"ProxyBypassList\": \"{bypass}\"\n}}\n",
+            "{{\n  \"ProxyMode\": \"fixed_servers\",\n  \"ProxyServer\": \"{server}\",\n  \"ProxyBypassList\": \"{bypass}\",\n  \"QuicAllowed\": false\n}}\n",
             bypass = ep.no_proxy
         );
 
@@ -898,7 +908,14 @@ mod browser {
             crate::help::cli::print_ok(format!("chrome: {}", path.display()));
         }
         crate::help::cli::print_dim(
-            "chrome: note — some builds only honor policies under /etc; system proxy covers those",
+            "chrome: QuicAllowed=false (YouTube/QUIC otherwise bypasses HTTP proxy)",
+        );
+        crate::help::cli::print_dim("chrome: restart browser fully after policy change");
+        crate::help::cli::print_dim(
+            "FoxyProxy: host 127.0.0.1 (not 0.0.0.0) — HTTP :8080 or SOCKS5 :1080",
+        );
+        crate::help::cli::print_dim(
+            "chrome: some builds only honor /etc policies; GNOME system proxy covers those",
         );
         Ok(())
     }
@@ -1063,6 +1080,7 @@ mod browser {
 }
 
 mod apps {
+    use super::url::host_port;
     use super::{ProxyEndpoints, RunMode};
     use crate::AturError;
     use clap::ValueEnum;
@@ -1079,6 +1097,8 @@ mod apps {
         Firefox,
         /// Chrome/Chromium/Edge: system proxy + managed policy JSON
         Chrome,
+        /// Cursor IDE only (`settings.json` + `argv.json`) — does not touch OS default
+        Cursor,
         /// Shell env file (`~/.config/atur/proxy.env`) + current process exports
         Env,
         /// `git config --global http.proxy` / `https.proxy`
@@ -1099,6 +1119,7 @@ mod apps {
                 Self::Browser,
                 Self::Firefox,
                 Self::Chrome,
+                Self::Cursor,
                 Self::Env,
                 Self::Git,
                 Self::Npm,
@@ -1113,6 +1134,7 @@ mod apps {
                 Self::Browser => "browser",
                 Self::Firefox => "firefox",
                 Self::Chrome => "chrome",
+                Self::Cursor => "cursor",
                 Self::Env => "env",
                 Self::Git => "git",
                 Self::Npm => "npm",
@@ -1127,6 +1149,9 @@ mod apps {
                 Self::Browser => "All browsers (system + Firefox + Chrome/Chromium policies)",
                 Self::Firefox => "Firefox only (profile user.js proxy prefs)",
                 Self::Chrome => "Chrome/Chromium/Edge (system proxy + policy JSON)",
+                Self::Cursor => {
+                    "Cursor IDE only (settings.json + argv.json; does not set OS default)"
+                }
                 Self::Env => "User env file (~/.config/atur/proxy.env) for HTTP_PROXY/HTTPS_PROXY",
                 Self::Git => "Git global http.proxy / https.proxy",
                 Self::Npm => "npm config proxy / https-proxy / noproxy",
@@ -1146,6 +1171,12 @@ mod apps {
                 Self::Chrome => {
                     "Sets OS system proxy (what Chrome uses by default) and writes\n  \
                  ProxyMode fixed_servers policy under ~/.config/*/policies/managed/."
+                }
+                Self::Cursor => {
+                    "App-scoped only — does not change the OS system proxy.\n  \
+                 Writes http.proxy / http.proxySupport=override / http.noProxy to\n  \
+                 ~/.config/Cursor/User/settings.json and proxy-server into ~/.cursor/argv.json.\n  \
+                 Restart Cursor after set/unset. Some pinned TLS paths still bypass MITM."
                 }
                 Self::Env => {
                     "Writes export lines for HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY.\n  \
@@ -1191,6 +1222,7 @@ mod apps {
         print_header("examples");
         println_cmd_example("atur-proxy sysproxy app show browser");
         println_cmd_example("atur-proxy sysproxy app set browser --http http://127.0.0.1:8080");
+        println_cmd_example("atur-proxy sysproxy app set cursor --http http://127.0.0.1:8080");
         println_cmd_example("atur-proxy sysproxy app set firefox --http http://127.0.0.1:8080");
         println_cmd_example("atur-proxy sysproxy app unset chrome");
     }
@@ -1209,6 +1241,7 @@ mod apps {
             ProxyApp::Browser => super::browser::show(),
             ProxyApp::Firefox => super::browser::show_firefox_only(),
             ProxyApp::Chrome => super::browser::show_chrome_only(),
+            ProxyApp::Cursor => show_cursor(),
             ProxyApp::Env => show_env(),
             ProxyApp::Git => show_git(),
             ProxyApp::Npm => show_npm(),
@@ -1223,6 +1256,7 @@ mod apps {
             ProxyApp::Browser => super::browser::set(ep, mode),
             ProxyApp::Firefox => super::browser::set_firefox_only(ep, mode),
             ProxyApp::Chrome => super::browser::set_chrome_only(ep, mode),
+            ProxyApp::Cursor => set_cursor(ep, mode),
             ProxyApp::Env => set_env(ep, mode),
             ProxyApp::Git => set_git(ep, mode),
             ProxyApp::Npm => set_npm(ep, mode),
@@ -1237,6 +1271,7 @@ mod apps {
             ProxyApp::Browser => super::browser::unset(mode),
             ProxyApp::Firefox => super::browser::unset_firefox_only(mode),
             ProxyApp::Chrome => super::browser::unset_chrome_only(mode),
+            ProxyApp::Cursor => unset_cursor(mode),
             ProxyApp::Env => unset_env(mode),
             ProxyApp::Git => unset_git(mode),
             ProxyApp::Npm => unset_npm(mode),
@@ -1244,6 +1279,221 @@ mod apps {
             ProxyApp::Wget => unset_wget(mode),
             ProxyApp::Cargo => unset_cargo(mode),
         }
+    }
+
+    // --- cursor -----------------------------------------------------------------
+
+    fn cursor_settings_path() -> PathBuf {
+        dirs_config()
+            .join("Cursor")
+            .join("User")
+            .join("settings.json")
+    }
+
+    fn cursor_argv_path() -> PathBuf {
+        home_dir().join(".cursor").join("argv.json")
+    }
+
+    fn show_cursor() -> Result<(), AturError> {
+        let settings = cursor_settings_path();
+        println!("  settings: {}", settings.display());
+        if settings.is_file() {
+            match fs::read_to_string(&settings) {
+                Ok(body) => match serde_json::from_str::<serde_json::Value>(&body) {
+                    Ok(v) => {
+                        for key in ["http.proxy", "http.proxySupport", "http.noProxy"] {
+                            match v.get(key) {
+                                Some(val) => println!("    {key} = {val}"),
+                                None => println!("    {key} = (unset)"),
+                            }
+                        }
+                    }
+                    Err(_) => println!("    (settings.json present but not valid JSON)"),
+                },
+                Err(e) => println!("    (read error: {e})"),
+            }
+        } else {
+            println!("    (file not present)");
+        }
+
+        let argv = cursor_argv_path();
+        println!("  argv: {}", argv.display());
+        if argv.is_file() {
+            let body = fs::read_to_string(&argv).unwrap_or_default();
+            let mut found = false;
+            for line in body.lines() {
+                if line.contains("\"proxy-server\"") {
+                    println!("    {}", line.trim());
+                    found = true;
+                }
+            }
+            if !found {
+                println!("    proxy-server = (unset)");
+            }
+        } else {
+            println!("    (file not present)");
+        }
+        println!("  note: app-scoped only — OS system proxy is left unchanged");
+        Ok(())
+    }
+
+    fn set_cursor(ep: &ProxyEndpoints, mode: RunMode) -> Result<(), AturError> {
+        let settings_path = cursor_settings_path();
+        let existing = if settings_path.is_file() {
+            fs::read_to_string(&settings_path).unwrap_or_else(|_| "{\n}\n".to_owned())
+        } else {
+            "{\n}\n".to_owned()
+        };
+        let mut obj: serde_json::Map<String, serde_json::Value> =
+            match serde_json::from_str(&existing) {
+                Ok(serde_json::Value::Object(m)) => m,
+                Ok(_) => serde_json::Map::new(),
+                Err(_) => serde_json::Map::new(),
+            };
+        obj.insert(
+            "http.proxy".into(),
+            serde_json::Value::String(ep.http.clone()),
+        );
+        obj.insert(
+            "http.proxySupport".into(),
+            serde_json::Value::String("override".into()),
+        );
+        obj.insert(
+            "http.noProxy".into(),
+            serde_json::Value::String(ep.no_proxy.clone()),
+        );
+        let next = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
+            .map_err(|e| AturError::io(format!("serialize Cursor settings: {e}")))?
+            + "\n";
+        write_text(&settings_path, &next, mode)?;
+        crate::help::cli::print_ok(format!("cursor: {}", settings_path.display()));
+
+        let (host, port) = host_port(&ep.http)?;
+        let proxy_server = format!("{host}:{port}");
+        let argv_path = cursor_argv_path();
+        let argv_body = if argv_path.is_file() {
+            fs::read_to_string(&argv_path).unwrap_or_default()
+        } else {
+            "{\n}\n".to_owned()
+        };
+        let argv_next = upsert_jsonc_string_key(&argv_body, "proxy-server", Some(&proxy_server));
+        write_text(&argv_path, &argv_next, mode)?;
+        crate::help::cli::print_ok(format!(
+            "cursor: {} (proxy-server={proxy_server})",
+            argv_path.display()
+        ));
+        crate::help::cli::print_dim("cursor: OS system proxy unchanged — restart Cursor to apply");
+        Ok(())
+    }
+
+    fn unset_cursor(mode: RunMode) -> Result<(), AturError> {
+        let settings_path = cursor_settings_path();
+        if settings_path.is_file() {
+            let existing = fs::read_to_string(&settings_path).unwrap_or_default();
+            if let Ok(serde_json::Value::Object(mut obj)) = serde_json::from_str(&existing) {
+                obj.remove("http.proxy");
+                obj.remove("http.proxySupport");
+                obj.remove("http.noProxy");
+                let next = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
+                    .map_err(|e| AturError::io(format!("serialize Cursor settings: {e}")))?
+                    + "\n";
+                write_text(&settings_path, &next, mode)?;
+                crate::help::cli::print_ok(format!(
+                    "cursor: cleared proxy keys in {}",
+                    settings_path.display()
+                ));
+            } else {
+                println!("cursor: settings.json not valid JSON (left untouched)");
+            }
+        } else {
+            println!("cursor: settings already unset");
+        }
+
+        let argv_path = cursor_argv_path();
+        if argv_path.is_file() {
+            let body = fs::read_to_string(&argv_path).unwrap_or_default();
+            let next = upsert_jsonc_string_key(&body, "proxy-server", None);
+            write_text(&argv_path, &next, mode)?;
+            crate::help::cli::print_ok(format!(
+                "cursor: cleared proxy-server in {}",
+                argv_path.display()
+            ));
+        } else {
+            println!("cursor: argv already unset");
+        }
+        crate::help::cli::print_dim("cursor: restart Cursor to apply");
+        Ok(())
+    }
+
+    /// Upsert or remove a top-level `"key": "value"` in JSONC (// comments ok).
+    fn upsert_jsonc_string_key(existing: &str, key: &str, value: Option<&str>) -> String {
+        let needle = format!("\"{key}\"");
+        let mut out: Vec<String> = Vec::new();
+        let mut replaced = false;
+        for line in existing.lines() {
+            if line.contains(&needle) {
+                if let Some(v) = value {
+                    let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+                    let comma = if line.trim_end().ends_with(',') {
+                        ","
+                    } else {
+                        ""
+                    };
+                    out.push(format!("{indent}\"{key}\": \"{v}\"{comma}"));
+                    replaced = true;
+                }
+                continue;
+            }
+            out.push(line.to_owned());
+        }
+
+        if let Some(v) = value {
+            if !replaced {
+                if let Some(idx) = out.iter().rposition(|l| l.trim() == "}") {
+                    // Ensure previous property line has a trailing comma.
+                    if let Some(prev_idx) = (0..idx).rev().find(|&i| {
+                        let t = out[i].trim();
+                        !t.is_empty() && !t.starts_with("//") && t != "{"
+                    }) {
+                        let prev = out[prev_idx].trim_end().to_owned();
+                        if !prev.ends_with(',') && prev != "{" {
+                            let indent: String = out[prev_idx]
+                                .chars()
+                                .take_while(|c| c.is_whitespace())
+                                .collect();
+                            out[prev_idx] = format!("{indent}{},", prev.trim_start());
+                        }
+                    }
+                    out.insert(idx, format!("\t\"{key}\": \"{v}\""));
+                } else {
+                    out = vec!["{".into(), format!("\t\"{key}\": \"{v}\""), "}".into()];
+                }
+            }
+        }
+
+        // Drop a trailing comma on the last property before `}` (strict JSON).
+        if let Some(brace) = out.iter().rposition(|l| l.trim() == "}") {
+            if let Some(prev_idx) = (0..brace).rev().find(|&i| {
+                let t = out[i].trim();
+                !t.is_empty() && !t.starts_with("//")
+            }) {
+                let trimmed = out[prev_idx].trim_end();
+                if trimmed.ends_with(',') {
+                    let indent: String = out[prev_idx]
+                        .chars()
+                        .take_while(|c| c.is_whitespace())
+                        .collect();
+                    out[prev_idx] =
+                        format!("{indent}{}", trimmed.trim_start().trim_end_matches(','));
+                }
+            }
+        }
+
+        let mut s = out.join("\n");
+        if !s.ends_with('\n') {
+            s.push('\n');
+        }
+        s
     }
 
     // --- env --------------------------------------------------------------------
@@ -1749,6 +1999,17 @@ mod apps {
         no_proxy: Option<&str>,
         listen_fallback: Option<&str>,
     ) -> Result<ProxyEndpoints, AturError> {
+        resolve_endpoints_with_socks(http, https, None, no_proxy, listen_fallback, None)
+    }
+
+    pub fn resolve_endpoints_with_socks(
+        http: Option<&str>,
+        https: Option<&str>,
+        socks: Option<&str>,
+        no_proxy: Option<&str>,
+        listen_fallback: Option<&str>,
+        socks_listen_fallback: Option<&str>,
+    ) -> Result<ProxyEndpoints, AturError> {
         let default = match listen_fallback {
             Some(listen) => Some(super::url::listen_to_proxy_url(listen)?),
             None => None,
@@ -1767,12 +2028,27 @@ mod apps {
             Some(v) => super::url::normalize_proxy_url(v)?,
             None => http.clone(),
         };
+        let socks = match socks {
+            Some(v) => super::url::normalize_socks_url(v)?,
+            None => match socks_listen_fallback {
+                Some(listen) => {
+                    let u = super::url::listen_to_proxy_url(listen)?;
+                    // listen_to_proxy_url yields http:// — convert to socks5://
+                    let (h, p) = super::url::host_port(&u)?;
+                    format!("socks5://{h}:{p}")
+                }
+                None => {
+                    let (h, _) = super::url::host_port(&http)?;
+                    format!("socks5://{h}:1080")
+                }
+            },
+        };
         let no_proxy = no_proxy.unwrap_or("localhost,127.0.0.1,::1").to_owned();
         Ok(ProxyEndpoints {
             http,
             https,
             no_proxy,
-            socks: String::new(),
+            socks,
         })
     }
 
@@ -1811,6 +2087,17 @@ mod apps {
                 assert!(!app.summary().is_empty());
             }
         }
+
+        #[test]
+        fn upsert_jsonc_sets_and_clears_proxy_server() {
+            let src = "{\n\t\"enable-crash-reporter\": true\n}\n";
+            let set = upsert_jsonc_string_key(src, "proxy-server", Some("127.0.0.1:8080"));
+            assert!(set.contains("\"proxy-server\": \"127.0.0.1:8080\""));
+            assert!(set.contains("\"enable-crash-reporter\": true"));
+            let cleared = upsert_jsonc_string_key(&set, "proxy-server", None);
+            assert!(!cleared.contains("proxy-server"));
+            assert!(cleared.contains("enable-crash-reporter"));
+        }
     }
 }
 
@@ -1844,6 +2131,7 @@ pub struct RunMode {
         atur-proxy sysproxy services\n  \
         atur-proxy sysproxy app list\n  \
         atur-proxy sysproxy app set browser --http http://127.0.0.1:8080\n  \
+        atur-proxy sysproxy app set cursor --http http://127.0.0.1:8080\n  \
         atur-proxy sysproxy app show browser\n  \
         atur-proxy sysproxy app set firefox --http 127.0.0.1:8080\n  \
         atur-proxy sysproxy app unset chrome\n"
@@ -1922,6 +2210,9 @@ pub enum AppCmd {
         http: Option<String>,
         #[arg(long)]
         https: Option<String>,
+        /// SOCKS5 for Chrome policy / FoxyProxy (default: 127.0.0.1:1080)
+        #[arg(long)]
+        socks: Option<String>,
         #[arg(long, default_value = "localhost,127.0.0.1,::1")]
         no_proxy: String,
         #[arg(long)]
@@ -1983,16 +2274,19 @@ pub async fn run(cli: SysproxyCli) -> Result<(), AturError> {
                 apps,
                 http,
                 https,
+                socks,
                 no_proxy,
                 dry_run,
                 config,
             } => {
-                let listen = load_listen(config.as_deref()).await?;
-                let ep = apps::resolve_endpoints(
+                let (http_listen, socks_listen) = load_listens(config.as_deref()).await?;
+                let ep = apps::resolve_endpoints_with_socks(
                     http.as_deref(),
                     https.as_deref(),
+                    socks.as_deref(),
                     Some(no_proxy.as_str()),
-                    listen.as_deref(),
+                    http_listen.as_deref(),
+                    socks_listen.as_deref(),
                 )?;
                 let mode = RunMode { dry_run };
                 for app in dedupe_apps(apps) {
@@ -2022,10 +2316,16 @@ fn dedupe_apps(apps: Vec<ProxyApp>) -> Vec<ProxyApp> {
 }
 
 async fn load_listen(config: Option<&std::path::Path>) -> Result<Option<String>, AturError> {
+    Ok(load_listens(config).await?.0)
+}
+
+async fn load_listens(
+    config: Option<&std::path::Path>,
+) -> Result<(Option<String>, Option<String>), AturError> {
     let path = match config {
         Some(p) => {
             if !p.is_file() {
-                return Ok(None);
+                return Ok((None, None));
             }
             p.to_path_buf()
         }
@@ -2034,11 +2334,13 @@ async fn load_listen(config: Option<&std::path::Path>) -> Result<Option<String>,
             if soft.is_file() {
                 soft
             } else {
-                // No config file: same built-in listen as `atur-proxy serve`.
-                return Ok(Some(crate::help::config::DEFAULT_HTTP_LISTEN.to_owned()));
+                return Ok((
+                    Some(crate::help::config::DEFAULT_HTTP_LISTEN.to_owned()),
+                    Some(crate::help::config::DEFAULT_SOCKS_LISTEN.to_owned()),
+                ));
             }
         }
     };
     let conf = AturConf::load_from_path(&path).await?;
-    Ok(Some(conf.http_proxy.listen))
+    Ok((Some(conf.http_proxy.listen), Some(conf.socks_proxy.listen)))
 }

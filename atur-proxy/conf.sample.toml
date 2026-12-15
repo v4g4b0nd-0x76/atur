@@ -136,6 +136,26 @@ tls = false
 # resolve_manual = true
 
 # -----------------------------------------------------------------------------
+# Traffic relay — Cloudflare Worker TCP tunnel, optional Apps Script hop.
+# CLI: atur-proxy relay setup worker|apps-script
+#      --relay auto|cf|chain  --relay-worker-url  --relay-key
+#      --relay-script-url (repeatable)  --relay-front-ip  --relay-front-sni
+#      --relay-direct (repeatable)  --relay-no-sni-front
+# Saved here, used only when the process is started with --relay auto|cf|chain.
+# Parent --upstream skips it.
+# Google/YouTube :443 dial front_ip with the original TLS SNI.
+# -----------------------------------------------------------------------------
+# [relay]
+# mode = "auto"             # auto | cf | chain
+# worker_url = "https://relay.example.com"
+# key = "<base64 32-byte RELAY_KEY>"
+# script_urls = ["https://script.google.com/macros/s/.../exec"]
+# front_ip = "216.239.38.120"
+# front_sni = "www.google.com"
+# sni_front = true
+# direct = ["example.org"]
+
+# -----------------------------------------------------------------------------
 # Scan / tracker (atur-proxy scan …) — browser companion then opt-in MITM
 # Defaults live in CLI flags; this section documents recommended settings.
 # -----------------------------------------------------------------------------

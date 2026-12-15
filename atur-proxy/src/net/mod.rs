@@ -1,4 +1,5 @@
 pub mod listen;
+pub mod pipe;
 pub mod policy;
 pub mod proxy;
 pub mod relay;

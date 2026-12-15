@@ -11,20 +11,43 @@ use atur_proxy::help::detector_cmd;
 use atur_proxy::help::detector_runtime;
 use atur_proxy::help::dns_cmd;
 use atur_proxy::help::dns_runtime;
+use atur_proxy::help::node_cmd;
 use atur_proxy::help::scan_cmd;
 use atur_proxy::help::system::EgressPlan;
-use atur_proxy::help::{daemon, shutdown, sysproxy};
+use atur_proxy::help::vpn_cmd;
+use atur_proxy::help::{daemon, relay_cmd, shutdown, sysproxy, traffic_relay};
 use atur_proxy::net::listen::{ProxyWorkers, start_http_proxy, start_socks_proxy};
 use clap::Parser;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 fn main() -> ExitCode {
+    traffic_relay::install_crypto();
     let cli = Cli::parse();
 
     match cli.command {
-        Some(Command::Completions { shell, out }) => {
-            match write_completions(shell.into(), "atur-proxy", out) {
+        Some(Command::Completions {
+            shell,
+            install,
+            out,
+        }) => {
+            let result = if install {
+                let shell = shell.unwrap_or_else(atur_proxy::help::cli::detect_shell);
+                atur_proxy::help::cli::install_completions(shell, "atur-proxy")
+            } else {
+                let Some(shell) = shell else {
+                    atur_proxy::AturError::config_with_hint(
+                        "missing shell",
+                        "atur-proxy completions zsh\n  \
+                         atur-proxy completions install\n  \
+                         atur-proxy completions install --shell bash",
+                    )
+                    .report();
+                    return ExitCode::FAILURE;
+                };
+                write_completions(shell.into(), "atur-proxy", out)
+            };
+            match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     err.report();
@@ -84,6 +107,51 @@ fn main() -> ExitCode {
                 }
             };
             match rt.block_on(dns_cmd::run(dns)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    err.report();
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some(Command::Node(node)) => {
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    atur_proxy::AturError::process(format!("runtime build failed: {e}")).report();
+                    return ExitCode::FAILURE;
+                }
+            };
+            match rt.block_on(node_cmd::run(node)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    err.report();
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some(Command::Relay(relay)) => match relay_cmd::run(relay) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                err.report();
+                ExitCode::FAILURE
+            }
+        },
+        Some(Command::Vpn(vpn)) => {
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    atur_proxy::AturError::process(format!("runtime build failed: {e}")).report();
+                    return ExitCode::FAILURE;
+                }
+            };
+            match rt.block_on(vpn_cmd::run(vpn)) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     err.report();
@@ -206,6 +274,7 @@ async fn tokio_main(cli: ServeArgs) -> Result<(), AturError> {
             tokio::spawn(async move {
                 dns_runtime::reload_from_config(&dns_cfg).await;
             });
+            traffic_relay::install(&c.relay);
             if let Err(e) = rebuild_egress(c, &http_bg, &socks_bg) {
                 tracing::warn!(error = %e, "egress plan rebuild failed on reload");
             }
@@ -223,6 +292,7 @@ async fn tokio_main(cli: ServeArgs) -> Result<(), AturError> {
         let snap = conf.load();
         detector_runtime::install_global(detector_runtime::init_detector(&snap.detector));
         dns_runtime::install_global(dns_runtime::init_resolver(&snap.dns).await);
+        traffic_relay::install(&snap.relay);
         if snap.dns.enabled && snap.dns.local_doh.enabled {
             let dns_cfg = snap.dns.clone();
             let shutdown_doh = shutdown.clone();

@@ -10,20 +10,23 @@ use atur_dns::local_doh::{advertise_url, hosts_line, serve_http};
 use atur_dns::{
     DnsConfig, RELAY_GOOGLE_SCRIPT_JS, RELAY_WORKER_JS, Resolver, SOURCES_TOML, generate_relay_key,
 };
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueHint};
 
 use crate::AturError;
 use crate::help::cli::{
     clap_styles, print_dim, print_header, print_ok, println_cmd_example, println_kv,
 };
+use crate::help::complete_vals::DnsProfileArg;
 use crate::help::config::AturConf;
 use crate::help::dns_runtime;
+use crate::help::wait_anim::with_wait_async;
 
 #[derive(Debug, Args)]
 #[command(
     name = "dns",
     about = "Secure DNS: DoH, Cloudflare Worker, autotune, local DoH for VPNs",
     styles = clap_styles(),
+    arg_required_else_help = true,
     after_help = "Examples:\n  \
         atur-proxy dns gen-key\n  \
         atur-proxy dns setup worker\n  \
@@ -41,13 +44,13 @@ pub struct DnsCli {
 pub enum DnsCmd {
     /// Show active DNS config / runtime status
     Status {
-        #[arg(long, short = 'c')]
+        #[arg(long, short = 'c', value_hint = ValueHint::FilePath)]
         config: Option<PathBuf>,
     },
     /// Resolve a hostname through atur-dns
     Resolve {
         host: String,
-        #[arg(long, short = 'c')]
+        #[arg(long, short = 'c', value_hint = ValueHint::FilePath)]
         config: Option<PathBuf>,
     },
     /// Compare system DNS vs atur-dns
@@ -56,7 +59,7 @@ pub enum DnsCmd {
         host: Option<String>,
         #[arg(long)]
         autotune: bool,
-        #[arg(long, short = 'c')]
+        #[arg(long, short = 'c', value_hint = ValueHint::FilePath)]
         config: Option<PathBuf>,
     },
     /// Detect country, race resolvers, optionally write conf
@@ -65,14 +68,14 @@ pub enum DnsCmd {
         country: Option<String>,
         #[arg(long)]
         apply: bool,
-        #[arg(long, short = 'c')]
+        #[arg(long, short = 'c', value_hint = ValueHint::FilePath)]
         config: Option<PathBuf>,
     },
     /// Manage host→IP overrides
     Override {
         #[command(subcommand)]
         cmd: OverrideCmd,
-        #[arg(long, short = 'c', global = true)]
+        #[arg(long, short = 'c', global = true, value_hint = ValueHint::FilePath)]
         config: Option<PathBuf>,
     },
     /// Refresh resolver pack from feed or sources.toml
@@ -82,28 +85,28 @@ pub enum DnsCmd {
             help = "Rebuild from embedded sources.toml instead of dns-latest feed"
         )]
         from_sources: bool,
-        #[arg(long, short = 'c')]
+        #[arg(long, short = 'c', value_hint = ValueHint::FilePath)]
         config: Option<PathBuf>,
     },
     /// List / probe discovered resolvers
     Resolvers {
         #[command(subcommand)]
         cmd: ResolversCmd,
-        #[arg(long, short = 'c', global = true)]
+        #[arg(long, short = 'c', global = true, value_hint = ValueHint::FilePath)]
         config: Option<PathBuf>,
     },
     /// Guided setup helpers
     Setup {
         #[command(subcommand)]
         cmd: SetupCmd,
-        #[arg(long, short = 'c', global = true)]
+        #[arg(long, short = 'c', global = true, value_hint = ValueHint::FilePath)]
         config: Option<PathBuf>,
     },
     /// Print a new AES-256-GCM relay key (base64)
     GenKey,
     /// Run local DoH listener (not port 53)
     Serve {
-        #[arg(long, short = 'c')]
+        #[arg(long, short = 'c', value_hint = ValueHint::FilePath)]
         config: Option<PathBuf>,
         #[arg(long)]
         bind: Option<String>,
@@ -129,7 +132,7 @@ pub enum SetupCmd {
     Doh,
     /// Print Worker script + custom-domain checklist; optional --url/--key
     Worker {
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::Url)]
         url: Option<String>,
         #[arg(long)]
         key: Option<String>,
@@ -138,7 +141,7 @@ pub enum SetupCmd {
     },
     /// Print Apps Script hop and optionally record URL
     AppsScript {
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::Url)]
         url: Option<String>,
         #[arg(long)]
         key: Option<String>,
@@ -146,7 +149,10 @@ pub enum SetupCmd {
         print_script: bool,
     },
     /// Apply iran | china | secure profile
-    Profile { name: String },
+    Profile {
+        #[arg(value_enum)]
+        name: DnsProfileArg,
+    },
     /// Enable local DoH bind + print Windscribe-ready URL
     DohBind {
         #[arg(long)]
@@ -274,23 +280,30 @@ pub async fn run(cli: DnsCli) -> Result<(), AturError> {
         } => {
             let conf = load_dns_conf(config.as_deref()).await?;
             let dest = pack_path(conf.assets_dir.as_deref());
-            let pack = if from_sources {
-                let sources = parse_sources(EMBEDDED_SOURCES).map_err(map_dns)?;
-                update_from_sources(&sources, &dest)
-                    .await
-                    .map_err(map_dns)?
-            } else {
-                match update_from_feed(&conf.feed_url, &dest).await {
-                    Ok(p) => p,
-                    Err(e) => {
-                        print_dim(format!("feed failed ({e}); falling back to sources.toml"));
-                        let sources = parse_sources(SOURCES_TOML).map_err(map_dns)?;
-                        update_from_sources(&sources, &dest)
-                            .await
-                            .map_err(map_dns)?
+            let (pack, feed_err) = with_wait_async("updating DNS resolver pack…", || async {
+                if from_sources {
+                    let sources = parse_sources(EMBEDDED_SOURCES).map_err(map_dns)?;
+                    let pack = update_from_sources(&sources, &dest)
+                        .await
+                        .map_err(map_dns)?;
+                    Ok::<_, AturError>((pack, None))
+                } else {
+                    match update_from_feed(&conf.feed_url, &dest).await {
+                        Ok(p) => Ok((p, None)),
+                        Err(e) => {
+                            let sources = parse_sources(SOURCES_TOML).map_err(map_dns)?;
+                            let pack = update_from_sources(&sources, &dest)
+                                .await
+                                .map_err(map_dns)?;
+                            Ok((pack, Some(e.to_string())))
+                        }
                     }
                 }
-            };
+            })
+            .await?;
+            if let Some(e) = feed_err {
+                print_dim(format!("feed failed ({e}); fell back to sources.toml"));
+            }
             print_ok(format!(
                 "pack → {} ({} resolvers)",
                 dest.display(),
@@ -443,7 +456,7 @@ async fn setup(cmd: SetupCmd, config: Option<&Path>) -> Result<(), AturError> {
         }
         SetupCmd::Profile { name } => {
             full.dns.enabled = true;
-            full.dns.profile = name.clone();
+            full.dns.profile = name.as_str().to_string();
             full.dns.secure_only = true;
             write_dns_section(&path, &full.dns)?;
             print_ok(format!("profile `{name}` → {}", path.display()));
@@ -478,9 +491,16 @@ async fn run_autotune_inner(
     let path = conf_path(config);
     let mut full = load_full_conf(Some(&path)).await.unwrap_or_default();
     let pack = atur_dns::discovery::load_pack(&pack_path(full.dns.assets_dir.as_deref())).ok();
-    let report = atur_dns::autotune::run_autotune(country, pack.as_ref(), &full.dns.doh)
-        .await
-        .map_err(map_dns)?;
+    let label = match country {
+        Some(c) => format!("autotuning DNS resolvers ({c})…"),
+        None => "autotuning DNS resolvers…".into(),
+    };
+    let report = with_wait_async(&label, || async {
+        atur_dns::autotune::run_autotune(country, pack.as_ref(), &full.dns.doh)
+            .await
+            .map_err(map_dns)
+    })
+    .await?;
     print_header("autotune");
     println_kv("country", &report.country);
     println_kv("suggested_profile", &report.suggested_profile);

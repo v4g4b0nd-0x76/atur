@@ -16,11 +16,12 @@ HTTP + SOCKS5 forward proxy (`atur-proxy`): thread-per-core workers, keep-alive 
 | [Policy](#policy) | Host ACL + egress |
 | [Detector](#detector-atur-detector) | Category / homograph firewall |
 | [Secure DNS](#secure-dns-atur-dns) | DoH / Worker / local DoH |
+| [VPN / nodes](#vpn--nodes-isolated-by-default) | v2rayN nodes, Xray/sing-box, providers |
 | [Usage guide](#usage-guide) | Sample commands (proxy, firewall, detector, DNS) |
 | [Release](#release) | Version bump + GitHub assets |
 | [sysproxy](#point-clients-at-atur-sysproxy) | OS / browser proxy settings |
 | [Completions](#shell-tab-completion--colors) | Shell tab-complete |
-| [Layout](#layout) | Repo map |
+| [Developing](#developing) | Build, test, where to change things |
 
 ### Usage guide map
 
@@ -30,6 +31,7 @@ HTTP + SOCKS5 forward proxy (`atur-proxy`): thread-per-core workers, keep-alive 
 | [Host firewall (ACL)](#host-firewall-acl-policy) | `--allow-host` / `--deny-host` |
 | [Tune the detector](#tune-the-detector-category-firewall) | Categories, explain, browser companion |
 | [Tune the DNS resolver](#tune-the-dns-resolver) | Autotune, Worker, DoH fallback, local DoH |
+| [VPN / nodes](#vpn--nodes-cli) | Import, test, connect-best, providers |
 | [Combined stacks](#combined-stacks) | Detector + DNS together |
 | [Point clients](#point-clients-at-atur) | `sysproxy` quick start |
 | [Scan](#scan--traffic-journal) | Request journal |
@@ -184,6 +186,61 @@ flowchart LR
   Parent --> Dest
 ```
 
+## VPN / nodes (isolated by default)
+
+Orchestrate **v2rayN-style** share links / subscriptions through **Xray** or **sing-box**, then point
+atur at a **localhost SOCKS** upstream. Host clearnet stays untouched unless you opt into
+`--system` (Linux, root + explicit consent).
+
+Persist: `~/.config/atur/nodes.toml` · engines: `~/.local/share/atur/engines/`
+
+| Mode | Root? | Host apps | atur |
+|------|-------|-----------|------|
+| **Isolated** (default) | No | Clearnet | `--upstream 127.0.0.1:11080 --upstream-kind socks5` |
+| **System** (`--system`) | Yes + `--i-understand-system-tunnel` | Via TUN/netns (Linux) | Optional `--in-ns` / `--outbound-interface` |
+
+**macOS:** isolated path is fully supported (engine binaries Darwin amd64/arm64). System-wide
+tunnel is **unsupported** — use isolated. DNS/proxy can bind egress with `IP_BOUND_IF` via
+`--outbound-interface` / `[dns] bind_iface`.
+
+**Conflict with v2rayN / sing-box System TUN:** if `singbox_tun` (or similar) is up, it hijacks
+routes and atur’s isolated SOCKS will reset. Turn **off** v2rayN System/TUN mode, or set
+`egress_iface = "enp4s0"` under `[engines]` in `~/.config/atur/nodes.toml` (atur auto-binds
+to your default LAN NIC when it detects a foreign TUN). Check with `atur-proxy vpn doctor`.
+
+Legacy providers (Windscribe / WireGuard / Mullvad) are **always system-wide** (host TUN).
+atur prints a warning; for app-scoped / isolated use **nodes** instead.
+
+```bash
+# engines (PATH or managed download)
+atur-proxy node engines status
+atur-proxy node engines install --which both
+atur-proxy node engines set hysteria2 sing-box
+
+# subscription / links — ISOLATED (default)
+atur-proxy node sub add 'https://…'
+atur-proxy node sub update
+atur-proxy node import --link 'vless://…'
+atur-proxy node test --top 5            # TCP + HTTP latency (Cloudflare + Google)
+atur-proxy node test --tcp-only --top 10
+atur-proxy node test --url https://1.1.1.1 --url https://www.google.com/generate_204
+atur-proxy node connect --best          # isolated SOCKS on :11080
+atur-proxy --upstream 127.0.0.1:11080 --upstream-kind socks5
+
+# system tunnel (Linux only)
+atur-proxy node connect --best --system --i-understand-system-tunnel
+atur-proxy vpn up --system --i-understand-system-tunnel --in-ns
+
+# providers (whole-host VPN — not isolated; warns on use)
+atur-proxy vpn providers
+atur-proxy vpn up --provider windscribe --best
+atur-proxy vpn up --provider windscribe --location US
+atur-proxy vpn up --provider wireguard --conf ~/wg0.conf
+atur-proxy vpn doctor
+```
+
+QA: `scripts/qa-vpn-node.sh` (Linux + macOS; no live VPN required).
+
 ## Usage guide
 
 Sample commands for common modes. Defaults: HTTP `0.0.0.0:8080`, SOCKS5 `0.0.0.0:1080`.
@@ -290,6 +347,71 @@ atur-proxy dns serve                 # http://127.0.0.1:8453/dns-query
 atur-proxy dns serve -c ~/.config/atur/atur.toml --bind 127.0.0.1:8453
 ```
 
+### Traffic relay Worker
+
+Separate from DNS. The proxy Worker tunnels TCP on WebSocket `/ws` (no base64) and
+answers encrypted `POST /fetch` for an Apps Script hop. Safe GETs are cached at the
+edge; tunnel bytes are not. Same `RELAY_KEY` as DNS is fine.
+
+`relay.example.com` in older notes is a sample name. It does not deploy anything.
+
+```bash
+# publish the Worker, store RELAY_KEY, save the workers.dev URL, then check it
+# needs: npm i -g wrangler && wrangler login
+atur-proxy relay setup worker --deploy
+
+# already deployed on your own domain
+atur-proxy relay setup worker --url https://relay.yourdomain.com --mode auto
+
+# Worker only, or script hop only
+atur-proxy relay setup worker --mode cf
+atur-proxy relay setup worker --mode chain
+
+# YouTube/Google stay on the Google frontend unless you turn that off
+atur-proxy relay setup worker --front-ip 216.239.38.120 --front-sni www.google.com
+atur-proxy relay setup worker --direct example.org --no-sni-front
+
+# health, rejected anonymous socket, TCP open to 1.1.1.1:443, encrypted fetch
+atur-proxy relay check
+atur-proxy relay qa --url https://relay.yourdomain.com
+
+# one-shot override, same flags the listener accepts
+atur-proxy --relay cf --relay-worker-url https://relay.yourdomain.com --relay-key "$RELAY_KEY"
+atur-proxy --relay chain --relay-script-url 'https://script.google.com/macros/s/.../exec'
+atur-proxy --relay-direct example.org --relay-no-sni-front
+```
+
+`--mode` / `--relay` complete as `auto`, `cf`, or `chain`. `relay check`, `relay qa`, and `relay qc` are the same probe. Setup runs that probe unless you pass `--no-check`.
+
+| Flag | What it does |
+| --- | --- |
+| `--deploy` | `wrangler deploy`, store `RELAY_KEY`, save the URL, then check |
+| `--url` | Worker origin to save |
+| `--key` | AES-256-GCM key (reuses the saved one, or generates one) |
+| `--mode auto\|cf\|chain` | Worker, then script / Worker only / script only |
+| `--front-ip` `--front-sni` | Google frontend for YouTube and the script hop |
+| `--direct HOST` | Repeatable. That host dials clearnet |
+| `--no-sni-front` | Send Google and YouTube through the relay |
+| `--no-check` | Save without probing |
+| `--print-script` | Print the Worker or Apps Script source |
+| `-c, --config FILE` | Config file (default `atur.toml` / `$ATUR_CONFIG`) |
+
+```bash
+# optional hop when the Worker hostname is blocked (ISP sees Google)
+atur-proxy relay setup apps-script --print-script
+# Script property CF_PROXY_URL = https://relay.yourdomain.com/fetch
+atur-proxy relay setup apps-script --url 'https://script.google.com/macros/s/.../exec'
+```
+
+The Apps Script only forwards one encrypted blob. It does not fetch the target site,
+so it does not spend a cache slot on bytes that never repeat.
+
+Listeners leave the relay idle until you pass `--relay auto`, `--relay cf`, or `--relay chain`. Saved `worker_url` and `key` are not used on their own. `auto` opens a
+WebSocket to the Worker and falls back to the script hop if that dial fails.
+`cf` stays on the Worker. `chain` always uses the script. Google and YouTube on
+port 443 dial `front_ip` directly (the client TLS SNI is unchanged) so video does
+not go through the hop. A parent proxy (`--upstream`) skips the relay.
+
 Example `[dns]` after setup (Worker first, DoH fallback):
 
 ```toml
@@ -336,6 +458,23 @@ atur-proxy --config atur.toml --dns --detector
 
 ./scripts/qa-dns.sh
 ```
+
+### VPN / nodes CLI
+
+```bash
+atur-proxy node sub add 'https://example.com/sub'
+atur-proxy node sub update
+atur-proxy node test --top 5              # TCP + HTTP via SOCKS → Cloudflare + Google
+atur-proxy node test --tcp-only --top 10
+atur-proxy node connect --best
+atur-proxy --upstream 127.0.0.1:11080 --upstream-kind socks5 --dns --dns-profile iran
+
+# host curl still uses ISP; browser via atur uses the node
+atur-proxy vpn up --node-best
+atur-proxy vpn doctor
+```
+
+Isolated by default. System mode needs Linux root and `--i-understand-system-tunnel`.
 
 ### Combined stacks
 
@@ -401,6 +540,7 @@ atur-proxy sysproxy app list
 atur-proxy sysproxy app show browser
 atur-proxy sysproxy app set firefox --http http://127.0.0.1:8080
 atur-proxy sysproxy app set chrome --http http://127.0.0.1:8080
+atur-proxy sysproxy app set cursor --http http://127.0.0.1:8080   # app-only; no OS default
 atur-proxy sysproxy app unset browser
 ```
 
@@ -408,33 +548,51 @@ If `--http` is omitted, the URL is derived from `http_proxy.listen` in `--config
 
 ## Shell tab completion + colors
 
+Completions cover **all** subcommands including `dns`, `node`, `vpn`, and `relay` (flags + value enums such as `--relay` / `--mode` → `auto` `cf` `chain`).
+
 ```bash
-# zsh
-mkdir -p ~/.local/share/zsh/site-functions
+# one-shot install (auto-detects $SHELL → zsh/bash/fish/…)
+atur-proxy completions --install
+
+# or generate explicitly
 atur-proxy completions zsh > ~/.local/share/zsh/site-functions/_atur-proxy
 # ensure fpath includes that dir, then: exec zsh
 
 # bash
-eval "$(atur-proxy completions bash)"
+atur-proxy completions --install --shell bash
+# or: eval "$(atur-proxy completions bash)"
 
 # fish
-atur-proxy completions fish > ~/.config/fish/completions/atur-proxy.fish
+atur-proxy completions --install --shell fish
 ```
+
+After install, tab-complete e.g. `atur-proxy node <TAB>`, `atur-proxy vpn up --provider <TAB>`,
+`atur-proxy dns setup profile <TAB>`, `--dns-profile <TAB>`, `atur-proxy relay <TAB>`,
+`atur-proxy relay setup worker --mode <TAB>`, `atur-proxy --relay <TAB>`.
+Re-run `atur-proxy completions --install` after upgrading the binary so new flags show up.
 
 `--help` uses colored clap styles; `sysproxy` output uses ANSI colors (honors `NO_COLOR`).
 
-## Layout
+## Developing
 
-| Path | Role |
-|------|------|
-| `atur-proxy/src/main.rs` | Entry: serve / sysproxy / detector / dns / scan |
-| `atur-dns/` | Secure DNS library + Worker assets |
-| `atur-detector/` | Host category firewall pack |
-| `atur-proxy/src/help/cli.rs` | Clap tree, colors, shell completions |
-| `atur-proxy/src/help/sysproxy.rs` | OS + app/browser proxy configuration |
-| `atur-proxy/src/help/config.rs` | TOML + hot-reload |
-| `atur-proxy/src/help/system/` | CPU pick, thread pin, outbound egress |
-| `atur-proxy/src/net/listen.rs` | Accept loop (`io_uring` / kqueue) |
-| `atur-proxy/src/net/socket_opts.rs` | OS-specific socket2 tweaks |
-| `atur-proxy/src/net/proxy.rs` | Parse, pool, relay |
-| `atur-proxy/src/net/policy.rs` | Policy / `RequestContext` |
+Workspace crates: `atur-proxy` (binary and dataplane), `atur-dns` (resolver + Worker/Apps Script assets), `atur-detector` (category firewall), `atur-tracker` (scan / MITM). Rust 1.85. Release builds are size-optimized (`opt-level = z`, LTO, stripped). Use `release-perf` when you need symbols.
+
+```bash
+cargo build -p atur-proxy
+cargo test -p atur-proxy
+cargo test -p atur-dns
+# install the binary you just built
+cp -f target/debug/atur-proxy "$HOME/.local/bin/atur-proxy"
+```
+
+New user-facing commands go through clap in `atur-proxy` (`help/cli.rs` and the matching `help/*_cmd.rs`). Persist settings in `atur.toml` via `help/config.rs` so CLI flags and the file stay the same shape. Shell completions are generated from that clap tree — add a `ValueEnum` instead of a free-form string when the set of values is fixed, then reinstall completions.
+
+Dataplane changes belong in `atur-proxy/src/net`: accept loop, HTTP/SOCKS handling, upstream pool. Do not block a worker thread on DNS or a provider CLI. Resolve names through `atur-dns` when `--dns` is on; never fall back to the system resolver for relay or node traffic. Isolated mode is the default: a new tunnel must not change host routes unless the user passed `--system` (Linux, root). Windscribe, Mullvad, and WireGuard are host VPNs — warn, do not pretend they are isolated.
+
+Worker and Apps Script sources live under `atur-dns/assets`. `dns setup` prints the DNS relay. `relay setup` prints the traffic Worker (`relay_proxy_worker.js`) and the thin Apps Script hop. Prefer a custom domain; `*.workers.dev` is often filtered. Share one `RELAY_KEY`. Do not commit keys, subscription URLs, or `nodes.toml`.
+
+Traffic relay runtime is `help/traffic_relay`: one WebSocket to the Worker (`/ws`, binary frames), an encrypted `POST` hop through Apps Script when that socket fails, and a direct dial to `front_ip` for Google/YouTube on port 443. `net/pipe.rs` is the upstream (real TCP or an in-process pipe). HTTP CONNECT, plain HTTP, and SOCKS call `egress::open_pipe`. Idle TCP is pooled; relay pipes are not. A parent proxy skips the relay so the hop is not tunneled through itself.
+
+Slow-path CLI (vpn connect, node probe, dns autotune) should use the rainbow-cat wait helper in `help/wait_anim.rs`. Benign client cancels (`Broken pipe` on CDN tunnels) log at debug, not warn.
+
+Before calling a change done, exercise the command you touched (`--help`, the happy path, and the error path) and run the crate tests. UI or `sysproxy` changes need a browser check of the app you configured.

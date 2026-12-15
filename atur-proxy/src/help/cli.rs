@@ -4,16 +4,20 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use crate::help::complete_vals::{DnsProfileArg, RelayModeArg};
 use anstyle::{AnsiColor, Color, Style};
-use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, ValueHint};
 use clap_complete::{Shell, generate};
 
 use crate::AturError;
 use crate::help::config::{ConfOverrides, UpstreamProxyKind};
 use crate::help::detector_cmd::DetectorCli;
 use crate::help::dns_cmd::DnsCli;
+use crate::help::node_cmd::NodeCli;
+use crate::help::relay_cmd::RelayCli;
 use crate::help::scan_cmd::ScanCli;
 use crate::help::sysproxy::SysproxyCli;
+use crate::help::vpn_cmd::VpnCli;
 
 pub fn header() -> Style {
     Style::new()
@@ -121,12 +125,7 @@ pub fn write_completions(
     bin_name: &str,
     out: Option<PathBuf>,
 ) -> Result<(), AturError> {
-    let mut cmd = Cli::command();
-    cmd.set_bin_name(bin_name);
-
-    let mut buf = Vec::new();
-    generate(shell, &mut cmd, bin_name, &mut buf);
-
+    let buf = generate_completions_bytes(shell, bin_name);
     match out {
         None => {
             io::stdout()
@@ -134,11 +133,127 @@ pub fn write_completions(
                 .map_err(|e| AturError::io(format!("write completions to stdout: {e}")))?;
         }
         Some(path) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| AturError::io(format!("create {}: {e}", parent.display())))?;
+            }
             std::fs::write(&path, &buf).map_err(|e| {
                 AturError::io(format!("write completions to {}: {e}", path.display()))
             })?;
             print_ok(format!("wrote {shell} completions → {}", path.display()));
             print_install_hint(shell, bin_name);
+        }
+    }
+    Ok(())
+}
+
+fn generate_completions_bytes(shell: Shell, bin_name: &str) -> Vec<u8> {
+    let mut cmd = Cli::command();
+    cmd.set_bin_name(bin_name);
+    let mut buf = Vec::new();
+    generate(shell, &mut cmd, bin_name, &mut buf);
+    if shell == Shell::Zsh {
+        if let Ok(text) = std::str::from_utf8(&buf) {
+            buf = flatten_zsh_specs(text).into_bytes();
+        }
+    }
+    buf
+}
+
+/// Clap splits value-enum help across lines inside one `_arguments` spec.
+/// Zsh then offers no matches for that flag (`--relay <TAB>` stays empty).
+/// Join those lines so every value stays in a single spec.
+fn flatten_zsh_specs(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut chars = src.chars().peekable();
+    let mut in_single = false;
+    while let Some(c) = chars.next() {
+        if !in_single && c == '\\' {
+            out.push(c);
+            if let Some(n) = chars.next() {
+                out.push(n);
+            }
+            continue;
+        }
+        if c == '\'' {
+            in_single = !in_single;
+            out.push(c);
+            continue;
+        }
+        if c == '\n' && in_single {
+            out.push(' ');
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Detect shell from `$SHELL` (fallback: zsh).
+pub fn detect_shell() -> CompletionShell {
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let base = std::path::Path::new(&shell)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("zsh");
+    match base {
+        "bash" => CompletionShell::Bash,
+        "fish" => CompletionShell::Fish,
+        "elvish" => CompletionShell::Elvish,
+        "pwsh" | "powershell" => CompletionShell::Powershell,
+        _ => CompletionShell::Zsh,
+    }
+}
+
+/// Default install path for a shell's completion script.
+pub fn default_completion_path(
+    shell: CompletionShell,
+    bin_name: &str,
+) -> Result<PathBuf, AturError> {
+    let home = std::env::var_os("HOME")
+        .ok_or_else(|| AturError::config("HOME not set — pass --out PATH"))?;
+    let home = PathBuf::from(home);
+    Ok(match shell {
+        CompletionShell::Zsh => home
+            .join(".local/share/zsh/site-functions")
+            .join(format!("_{bin_name}")),
+        CompletionShell::Bash => home
+            .join(".local/share/bash-completion/completions")
+            .join(bin_name),
+        CompletionShell::Fish => home
+            .join(".config/fish/completions")
+            .join(format!("{bin_name}.fish")),
+        CompletionShell::Elvish => home
+            .join(".config/elvish/lib")
+            .join(format!("{bin_name}.elv")),
+        CompletionShell::Powershell => home.join(".config/atur").join(format!("{bin_name}.ps1")),
+    })
+}
+
+/// Install completion script into the usual user path for `shell`.
+pub fn install_completions(shell: CompletionShell, bin_name: &str) -> Result<(), AturError> {
+    let path = default_completion_path(shell, bin_name)?;
+    write_completions(shell.into(), bin_name, Some(path))?;
+    match shell {
+        CompletionShell::Zsh => {
+            print_dim("ensure ~/.zshrc has fpath + compinit, then: exec zsh");
+            println_cmd_example("fpath=(~/.local/share/zsh/site-functions $fpath)");
+            println_cmd_example("autoload -Uz compinit && compinit");
+        }
+        CompletionShell::Bash => {
+            print_dim("bash-completion will pick this up on next shell; or:");
+            println_cmd_example(format!(
+                "source ~/.local/share/bash-completion/completions/{bin_name}"
+            ));
+        }
+        CompletionShell::Fish => {
+            print_dim("fish loads completions automatically on next start");
+        }
+        CompletionShell::Powershell => {
+            print_dim("dot-source the script from your PowerShell profile");
+        }
+        CompletionShell::Elvish => {
+            print_dim("use the module from elvish rc");
         }
     }
     Ok(())
@@ -243,7 +358,10 @@ impl std::fmt::Display for CompletionShell {
         atur-proxy --listen 127.0.0.1:8080 --workers 2\n  \
         atur-proxy --deny-host evil.example --outbound-interface eth1\n  \
         atur-proxy --upstream 127.0.0.1:9050 --upstream-kind socks5\n  \
-        atur-proxy --config atur.toml --hotreload\n"
+        atur-proxy --config atur.toml --hotreload\n  \
+        atur-proxy --relay auto\n  \
+        atur-proxy relay setup worker --deploy\n  \
+        atur-proxy relay check\n"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -268,13 +386,22 @@ pub enum Command {
     Scan(ScanCli),
     /// Secure DNS (DoH, Worker relay, autotune, local DoH bind)
     Dns(DnsCli),
-    /// Print shell tab-completion script (bash/zsh/fish/…)
+    /// V2RayN-style nodes (Xray/sing-box, subscriptions, isolated SOCKS)
+    Node(NodeCli),
+    /// VPN providers + optional system/netns tunnel
+    Vpn(VpnCli),
+    /// Traffic relay Worker + Apps Script hop (not the DNS worker)
+    Relay(RelayCli),
+    /// Print or install shell tab-completion (dns, node, vpn, relay, and serve flags)
     Completions {
-        /// Shell to generate completions for
+        /// Shell to generate for (omit with `--install` to auto-detect from $SHELL)
         #[arg(value_enum)]
-        shell: CompletionShell,
-        /// Write to file instead of stdout
-        #[arg(long, value_name = "FILE")]
+        shell: Option<CompletionShell>,
+        /// Install into the default user path for this shell (zsh/bash/fish/…)
+        #[arg(long)]
+        install: bool,
+        /// Write to file instead of stdout (ignored with `--install`)
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
         out: Option<PathBuf>,
     },
 }
@@ -314,7 +441,7 @@ pub enum ConfigCmd {
 #[derive(Debug, Clone, Parser)]
 pub struct ServeArgs {
     /// Optional TOML config (if omitted: use `atur.toml` / `$ATUR_CONFIG` when present, else defaults)
-    #[arg(short, long, value_name = "FILE")]
+    #[arg(short, long, value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub config: Option<PathBuf>,
 
     /// HTTP proxy listen address [default: 0.0.0.0:8080]
@@ -350,7 +477,7 @@ pub struct ServeArgs {
     pub deny_hosts: Vec<String>,
 
     /// Bind outbound sockets to this NIC (e.g. eth1 / en0) for HTTP and SOCKS
-    #[arg(long, value_name = "IFACE")]
+    #[arg(long, value_name = "IFACE", value_hint = ValueHint::Other)]
     pub outbound_interface: Option<String>,
 
     /// Parent proxy `host:port` (client → atur → parent → dest) for HTTP and SOCKS
@@ -394,7 +521,7 @@ pub struct ServeArgs {
     pub detector: bool,
 
     /// Local detector pack directory (skips GitHub feed)
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub detector_assets: Option<PathBuf>,
 
     /// Enable detector category (repeatable), e.g. malware,ads_trackers,phishing
@@ -405,9 +532,41 @@ pub struct ServeArgs {
     #[arg(long)]
     pub dns: bool,
 
-    /// DNS profile: iran | china | secure
-    #[arg(long = "dns-profile", value_name = "PROFILE")]
-    pub dns_profile: Option<String>,
+    /// DNS profile (tab-completes: iran | china | secure)
+    #[arg(long = "dns-profile", value_name = "PROFILE", value_enum)]
+    pub dns_profile: Option<DnsProfileArg>,
+
+    /// Send listener traffic through the saved Worker. Off when this flag is omitted.
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub relay: Option<RelayModeArg>,
+
+    /// Traffic-relay Worker origin, e.g. https://relay.yourdomain.com
+    #[arg(long, value_name = "URL", value_hint = ValueHint::Url)]
+    pub relay_worker_url: Option<String>,
+
+    /// Base64 AES-256-GCM key (`RELAY_KEY`)
+    #[arg(long, value_name = "KEY")]
+    pub relay_key: Option<String>,
+
+    /// Apps Script web app URL (repeatable; rotated on quota errors)
+    #[arg(long = "relay-script-url", value_name = "URL", value_hint = ValueHint::Url)]
+    pub relay_script_urls: Vec<String>,
+
+    /// Google frontend IP for YouTube/Google and the script hop
+    #[arg(long, value_name = "IP")]
+    pub relay_front_ip: Option<String>,
+
+    /// TLS SNI when the script hop is dialed through the Google frontend
+    #[arg(long, value_name = "HOST")]
+    pub relay_front_sni: Option<String>,
+
+    /// Host that always dials clearnet (repeatable; exact or suffix)
+    #[arg(long = "relay-direct", value_name = "HOST")]
+    pub relay_direct: Vec<String>,
+
+    /// Send Google and YouTube through the relay instead of the Google frontend
+    #[arg(long)]
+    pub relay_no_sni_front: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -456,7 +615,17 @@ impl ServeArgs {
             homograph: None,
             typosquat: None,
             dns_enabled: self.dns.then_some(true),
-            dns_profile: self.dns_profile.clone(),
+            dns_profile: self.dns_profile.map(|p| p.as_str().to_string()),
+            relay_mode: self.relay.map(|m| m.as_str().to_string()),
+            relay_worker_url: self.relay_worker_url.clone(),
+            relay_key: self.relay_key.clone(),
+            relay_script_urls: (!self.relay_script_urls.is_empty())
+                .then(|| self.relay_script_urls.clone()),
+            relay_front_ip: self.relay_front_ip.clone(),
+            relay_front_sni: self.relay_front_sni.clone(),
+            relay_direct: (!self.relay_direct.is_empty()).then(|| self.relay_direct.clone()),
+            relay_no_sni_front: self.relay_no_sni_front,
+            relay_enabled: self.relay.is_some(),
         }
     }
 }
@@ -478,5 +647,44 @@ impl LogLevel {
             Self::Error => "error",
             Self::Debug => "debug",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zsh_specs_keep_enum_values_on_one_line() {
+        let src = "'--relay=[use]:MODE:((auto\\:\"a\"\ncf\\:\"b\"\nchain\\:\"c\"))' \\\n\
+                   '-h[Print help (see more with '\\''--help'\\'')]' \\\n";
+        let flat = flatten_zsh_specs(src);
+        let relay = flat.lines().find(|l| l.contains("--relay=")).unwrap();
+        assert!(relay.contains("auto"));
+        assert!(relay.contains("cf"));
+        assert!(relay.contains("chain"));
+        assert!(flat.contains("Print help"));
+    }
+
+    #[test]
+    fn generated_zsh_lists_relay_modes() {
+        let text = String::from_utf8(generate_completions_bytes(Shell::Zsh, "atur-proxy")).unwrap();
+        let relay = text.lines().find(|l| l.contains("'--relay=")).unwrap();
+        assert!(relay.contains("auto"), "{relay}");
+        assert!(relay.contains("cf"), "{relay}");
+        assert!(relay.contains("chain"), "{relay}");
+        let mode = text
+            .lines()
+            .find(|l| l.contains("'--mode=") && l.contains("auto"))
+            .expect("relay --mode spec");
+        assert!(mode.contains("cf") && mode.contains("chain"), "{mode}");
+        for line in text.lines() {
+            if line.contains("((") {
+                assert!(line.contains("))"), "split zsh spec: {line}");
+            }
+        }
+        assert!(text.contains("_atur-proxy__subcmd__relay_commands"));
+        assert!(text.contains("(check)"));
+        assert!(text.contains("(worker)"));
     }
 }

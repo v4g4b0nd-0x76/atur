@@ -32,4 +32,7 @@ impl DnsError {
     pub fn http(msg: impl Into<String>) -> Self {
         Self::Http(msg.into())
     }
+    pub fn io(msg: impl Into<String>) -> Self {
+        Self::Io(std::io::Error::other(msg.into()))
+    }
 }

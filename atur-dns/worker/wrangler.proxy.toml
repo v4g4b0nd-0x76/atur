@@ -1,0 +1,7 @@
+name = "atur-relay-proxy"
+main = "../assets/relay_proxy_worker.js"
+compatibility_date = "2024-11-01"
+workers_dev = true
+
+# wrangler secret put RELAY_KEY
+# workers.dev works for setup. Bind a custom domain when that hostname is filtered.

@@ -169,7 +169,7 @@ async fn socks5_handshake_and_tunnel(
         }
     }
 
-    let upstream = match egress::open_to_destination(&plan, &host, port, true).await {
+    let upstream = match egress::open_pipe(&plan, &host, port, true).await {
         Ok(s) => s,
         Err(e) => {
             let rep = classify_connect_err(&e);
@@ -185,6 +185,10 @@ async fn socks5_handshake_and_tunnel(
     let mut upstream = upstream;
     match relay_bidirectional(client, &mut upstream).await {
         Ok(()) => Ok(()),
+        Err(e) if e.is_benign_tunnel_close() => {
+            debug!(error = %e, %host, port, "socks5 tunnel closed (benign)");
+            Ok(())
+        }
         Err(e) => {
             warn!(error = %e, %host, port, "socks5 tunnel closed with error");
             Err(e)

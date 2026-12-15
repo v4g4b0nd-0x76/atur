@@ -78,6 +78,19 @@ impl AturError {
         self.hint.as_deref()
     }
 
+    /// Client/peer closed mid-stream (YouTube cancels parallel CDN fetches, tab close, etc.).
+    pub fn is_benign_tunnel_close(&self) -> bool {
+        let m = self.message.to_ascii_lowercase();
+        m.contains("broken pipe")
+            || m.contains("connection reset")
+            || m.contains("connection aborted")
+            || m.contains("unexpected eof")
+            || m.contains("os error 32")
+            || m.contains("os error 104")
+            || m.contains("os error 54") // macOS ECONNRESET
+            || m.contains("os error 107") // ENOTCONN mid-close
+    }
+
     /// Print a colored, human-friendly error to stderr.
     pub fn report(&self) {
         let error = Style::new()

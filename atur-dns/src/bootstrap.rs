@@ -17,12 +17,26 @@ pub const PINNED_DOH: &[&str] = &[
 ];
 
 pub fn build_http_client(timeout: Duration) -> Result<Client, DnsError> {
-    Client::builder()
+    build_http_client_bound(timeout, None)
+}
+
+/// Build reqwest client; when `bind_iface` is set, pin `local_address` to that
+/// interface's IP (pairs with SO_BINDTODEVICE / IP_BOUND_IF for raw sockets).
+pub fn build_http_client_bound(
+    timeout: Duration,
+    bind_iface: Option<&str>,
+) -> Result<Client, DnsError> {
+    let mut builder = Client::builder()
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(5))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| DnsError::http(e.to_string()))
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(iface) = bind_iface.map(str::trim).filter(|s| !s.is_empty()) {
+        let ip = crate::bind_device::iface_local_addr(iface)?;
+        // Exercise OS bind option on a throwaway socket so misconfig fails early.
+        let _ = crate::bind_device::tcp_socket_bound(iface, ip.is_ipv4())?;
+        builder = builder.local_address(ip);
+    }
+    builder.build().map_err(|e| DnsError::http(e.to_string()))
 }
 
 /// Resolve `host` via IP-literal DoH and return addresses.
@@ -68,11 +82,24 @@ pub async fn client_with_manual_resolve(
     hostname: &str,
     timeout: Duration,
 ) -> Result<(Client, Vec<IpAddr>), DnsError> {
+    client_with_manual_resolve_bound(hostname, timeout, None).await
+}
+
+pub async fn client_with_manual_resolve_bound(
+    hostname: &str,
+    timeout: Duration,
+    bind_iface: Option<&str>,
+) -> Result<(Client, Vec<IpAddr>), DnsError> {
     let ips = resolve_via_pinned_doh(hostname).await?;
     let mut builder = Client::builder()
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none());
+    if let Some(iface) = bind_iface.map(str::trim).filter(|s| !s.is_empty()) {
+        let local = crate::bind_device::iface_local_addr(iface)?;
+        let _ = crate::bind_device::tcp_socket_bound(iface, local.is_ipv4())?;
+        builder = builder.local_address(local);
+    }
     for ip in &ips {
         builder = builder.resolve(hostname, SocketAddr::new(*ip, 443));
     }

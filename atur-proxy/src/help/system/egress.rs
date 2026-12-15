@@ -348,6 +348,24 @@ fn bind_to_iface_macos(socket: &Socket, iface: &str, is_v4: bool) -> Result<(), 
     Ok(())
 }
 
+/// Open a byte pipe to `host:port`. Uses the traffic relay when it is installed
+/// and this plan has no parent proxy; otherwise a normal TCP dial.
+pub async fn open_pipe(
+    plan: &EgressPlan,
+    host: &str,
+    port: u16,
+    for_connect_tunnel: bool,
+) -> Result<crate::net::pipe::UpstreamConn, AturError> {
+    if plan.parent.is_none() {
+        if let Some(conn) = crate::help::traffic_relay::try_open(plan, host, port).await? {
+            return Ok(conn);
+        }
+    }
+    open_to_destination(plan, host, port, for_connect_tunnel)
+        .await
+        .map(crate::net::pipe::UpstreamConn::Tcp)
+}
+
 /// Open a byte pipe to `host:port` honoring egress (bind + optional parent proxy).
 pub async fn open_to_destination(
     plan: &EgressPlan,

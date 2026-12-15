@@ -35,6 +35,10 @@ pub struct DnsConfig {
     /// Optional local pack / assets directory.
     #[serde(default)]
     pub assets_dir: Option<PathBuf>,
+    /// Bind DoH/Worker HTTP client sockets to this interface
+    /// (Linux `SO_BINDTODEVICE`, macOS `IP_BOUND_IF` + local address).
+    #[serde(default)]
+    pub bind_iface: String,
 }
 
 fn default_true() -> bool {
@@ -70,6 +74,7 @@ impl Default for DnsConfig {
             local_doh: LocalDohConfig::default(),
             relays: Vec::new(),
             assets_dir: None,
+            bind_iface: String::new(),
         }
     }
 }

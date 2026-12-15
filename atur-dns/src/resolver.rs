@@ -4,7 +4,9 @@ use crate::backend::apps_script::AppsScriptBackend;
 use crate::backend::doh::DohBackend;
 use crate::backend::worker::{WorkerBackend, load_relay_key};
 use crate::backend::{Answer, DnsBackend};
-use crate::bootstrap::{build_http_client, client_with_manual_resolve, hostname_from_url};
+use crate::bootstrap::{
+    build_http_client_bound, client_with_manual_resolve_bound, hostname_from_url,
+};
 use crate::cache::DnsCache;
 use crate::conf::DnsConfig;
 use crate::discovery::{load_pack, pack_path};
@@ -119,6 +121,9 @@ impl Resolver {
                 self.conf.local_doh.enabled, self.conf.local_doh.bind
             ),
         ];
+        if !self.conf.bind_iface.trim().is_empty() {
+            lines.push(format!("bind_iface: {}", self.conf.bind_iface.trim()));
+        }
         if let Some(cc) = &self.conf.detected_country {
             lines.push(format!("detected_country: {cc}"));
         }
@@ -154,6 +159,8 @@ fn system_lookup(host: &str) -> Result<Answer, DnsError> {
 async fn build_backends(conf: &DnsConfig) -> Result<Vec<Arc<dyn DnsBackend>>, DnsError> {
     let profile = Profile::parse(&conf.profile);
     let timeout = Duration::from_secs(10);
+    let bind = conf.bind_iface.trim();
+    let bind_opt = if bind.is_empty() { None } else { Some(bind) };
     let mut backends: Vec<Arc<dyn DnsBackend>> = Vec::new();
 
     // Relays first for iran/china/secure
@@ -162,12 +169,14 @@ async fn build_backends(conf: &DnsConfig) -> Result<Vec<Arc<dyn DnsBackend>>, Dn
         let transport = relay.transport.to_ascii_lowercase();
         let client = if relay.resolve_manual {
             let host = hostname_from_url(&relay.url)?;
-            client_with_manual_resolve(&host, timeout)
+            client_with_manual_resolve_bound(&host, timeout, bind_opt)
                 .await
                 .map(|(c, _)| c)
-                .unwrap_or_else(|_| build_http_client(timeout).expect("http client"))
+                .unwrap_or_else(|_| {
+                    build_http_client_bound(timeout, bind_opt).expect("http client")
+                })
         } else {
-            build_http_client(timeout)?
+            build_http_client_bound(timeout, bind_opt)?
         };
         if transport == "apps_script" || transport == "google_chained" {
             backends.push(Arc::new(AppsScriptBackend::new(
@@ -198,11 +207,11 @@ async fn build_backends(conf: &DnsConfig) -> Result<Vec<Arc<dyn DnsBackend>>, Dn
         doh_urls = order_doh_urls(profile, &doh_urls);
     }
 
-    let base_client = build_http_client(timeout)?;
+    let base_client = build_http_client_bound(timeout, bind_opt)?;
     for (i, url) in doh_urls.iter().enumerate().take(12) {
         let client = if url.contains("://") && !crate::bootstrap::url_is_ip_literal(url) {
             if let Ok(host) = hostname_from_url(url) {
-                client_with_manual_resolve(&host, timeout)
+                client_with_manual_resolve_bound(&host, timeout, bind_opt)
                     .await
                     .map(|(c, _)| c)
                     .unwrap_or_else(|_| base_client.clone())

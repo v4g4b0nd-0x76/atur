@@ -58,6 +58,77 @@ pub struct AturConf {
     /// Secure DNS (DoH / Worker / local DoH bind).
     #[serde(default)]
     pub dns: atur_dns::DnsConfig,
+    /// Traffic relay (Cloudflare Worker TCP tunnel + optional Apps Script hop).
+    #[serde(default)]
+    pub relay: RelayConf,
+}
+
+/// Saved by `atur-proxy relay setup` and read when the proxy starts.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RelayConf {
+    /// `auto` (Worker, else Apps Script), `cf`, or `chain`.
+    #[serde(default = "default_relay_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub worker_url: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub script_urls: Vec<String>,
+    /// Google frontend IP for YouTube/Google passthrough and the script hop.
+    #[serde(default = "default_front_ip")]
+    pub front_ip: String,
+    /// Hosts that always dial clearnet (exact or leading-dot suffix).
+    #[serde(default)]
+    pub direct: Vec<String>,
+    /// Send Google/YouTube to `front_ip` instead of the relay.
+    #[serde(default = "default_true")]
+    pub sni_front: bool,
+    /// TLS SNI used when dialing the Apps Script hop through `front_ip`.
+    #[serde(default = "default_front_sni")]
+    pub front_sni: String,
+    /// Set only by `--relay`. Saved URL and key stay unused until then.
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+fn default_relay_mode() -> String {
+    "auto".into()
+}
+
+fn default_front_ip() -> String {
+    "216.239.38.120".into()
+}
+
+fn default_front_sni() -> String {
+    "www.google.com".into()
+}
+
+impl Default for RelayConf {
+    fn default() -> Self {
+        Self {
+            mode: default_relay_mode(),
+            worker_url: String::new(),
+            key: String::new(),
+            script_urls: Vec::new(),
+            front_ip: default_front_ip(),
+            direct: Vec::new(),
+            sni_front: true,
+            front_sni: default_front_sni(),
+            enabled: false,
+        }
+    }
+}
+
+impl RelayConf {
+    pub fn has_credentials(&self) -> bool {
+        !self.worker_url.trim().is_empty() && !self.key.trim().is_empty()
+    }
+
+    /// Credentials in the file are not enough. `--relay` must set `enabled`.
+    pub fn active(&self) -> bool {
+        self.enabled && self.has_credentials()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -212,6 +283,16 @@ pub struct ConfOverrides {
     pub typosquat: Option<bool>,
     pub dns_enabled: Option<bool>,
     pub dns_profile: Option<String>,
+    pub relay_mode: Option<String>,
+    pub relay_worker_url: Option<String>,
+    pub relay_key: Option<String>,
+    pub relay_script_urls: Option<Vec<String>>,
+    pub relay_front_ip: Option<String>,
+    pub relay_front_sni: Option<String>,
+    pub relay_direct: Option<Vec<String>>,
+    pub relay_no_sni_front: bool,
+    /// True only when the process was started with `--relay`.
+    pub relay_enabled: bool,
 }
 
 impl AturConf {
@@ -325,6 +406,8 @@ impl AturConf {
         if let Some(iface) = &o.outbound_interface {
             self.http_proxy.policy.outbound_interface = iface.clone();
             self.socks_proxy.policy.outbound_interface = iface.clone();
+            // DNS DoH/Worker HTTP clients follow the same iface when set.
+            self.dns.bind_iface = iface.clone();
         }
         if o.upstream_disabled {
             self.http_proxy.policy.upstream_proxy = None;
@@ -366,6 +449,31 @@ impl AturConf {
         }
         if let Some(profile) = &o.dns_profile {
             self.dns.profile = profile.clone();
+        }
+        self.relay.enabled = o.relay_enabled;
+        if let Some(mode) = &o.relay_mode {
+            self.relay.mode = mode.clone();
+        }
+        if let Some(url) = &o.relay_worker_url {
+            self.relay.worker_url = url.clone();
+        }
+        if let Some(key) = &o.relay_key {
+            self.relay.key = key.clone();
+        }
+        if let Some(urls) = &o.relay_script_urls {
+            self.relay.script_urls = urls.clone();
+        }
+        if let Some(ip) = &o.relay_front_ip {
+            self.relay.front_ip = ip.clone();
+        }
+        if let Some(sni) = &o.relay_front_sni {
+            self.relay.front_sni = sni.clone();
+        }
+        if let Some(hosts) = &o.relay_direct {
+            self.relay.direct = hosts.clone();
+        }
+        if o.relay_no_sni_front {
+            self.relay.sni_front = false;
         }
     }
 
@@ -593,6 +701,22 @@ mod tests {
         assert_eq!(conf.socks_proxy.workers, 4, "socks inherits --workers");
         assert_eq!(conf.http_proxy.policy.deny_hosts, vec!["evil.test"]);
         assert_eq!(conf.socks_proxy.policy.deny_hosts, vec!["evil.test"]);
+    }
+
+    #[test]
+    fn relay_stays_off_until_flag() {
+        let raw = "\
+[relay]\nworker_url = \"https://relay.example.com\"\nkey = \"abc\"\nenabled = true\n";
+        let mut conf: AturConf = toml::from_str(raw).unwrap();
+        assert!(conf.relay.has_credentials());
+        conf.apply_overrides(&ConfOverrides::default());
+        assert!(!conf.relay.active());
+        let mut on = ConfOverrides::default();
+        on.relay_enabled = true;
+        on.relay_mode = Some("cf".into());
+        conf.apply_overrides(&on);
+        assert!(conf.relay.active());
+        assert_eq!(conf.relay.mode, "cf");
     }
 
     #[test]
